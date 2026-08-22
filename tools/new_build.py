@@ -95,7 +95,8 @@ def main():
     assert u_deck < -w1['w'] / 2, 'deck expected off the u- gable end'
     # owner 2026-07-20: whole new build pulled 2.5 m back toward the road
     # from the old sea-facade line (increases distance from the sea)
-    u_sea = -w1['w'] / 2 + 2.5
+    # owner 2026-08-22: whole new build moved 1.5 m back toward the sea
+    u_sea = -w1['w'] / 2 + 2.5 - 1.5
     # owner 2026-07-20: whole new build 0.5 m to the right (~ENE) as seen
     # looking toward the sea = -0.5 in the local across-axis
     v_deck -= 0.5

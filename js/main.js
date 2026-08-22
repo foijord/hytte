@@ -804,7 +804,7 @@ function select(group) {
 function updateSelInfo() {
   document.getElementById('editrow').style.display = selected ? '' : 'none';
   if (!selected) {
-    selInfo.textContent = 'click a building to select · t/r/s: mode · g: gable · e/E: eave · o/O: overhang · d: duplicate · del: remove';
+    selInfo.textContent = 'click a building to select · m: measure · t/r/s: mode · g: gable · e/E: eave · o/O: overhang · d: duplicate · del: remove';
     return;
   }
   const r = selected.userData.rec;
@@ -890,6 +890,66 @@ tcRoof.addEventListener('objectChange', () => {
   markDirty();
 });
 
+// ------------------------------------------------------------- measure tool
+// point-to-point ruler: click two points on the terrain or any building to
+// read the true 3D distance, independent of the stored w/d parameters.
+const measure = { on: false, pts: [], markers: new THREE.Group(), line: null };
+scene.add(measure.markers);
+
+function setMeasure(on) {
+  measure.on = on;
+  document.getElementById('measure').textContent = `measure: ${on ? 'on' : 'off'}`;
+  document.getElementById('measure').style.background = on ? '#3c6ea5' : '';
+  clearMeasure();
+  if (on) { select(null); showMeasure(); }
+  else updateSelInfo();
+}
+
+function clearMeasure() {
+  measure.pts.length = 0;
+  for (const m of [...measure.markers.children]) {
+    measure.markers.remove(m); m.geometry.dispose(); m.material.dispose();
+  }
+  if (measure.line) {
+    scene.remove(measure.line);
+    measure.line.geometry.dispose(); measure.line.material.dispose();
+    measure.line = null;
+  }
+}
+
+function measurePoint(p) {
+  if (measure.pts.length === 1 && measure.pts[0].distanceTo(p) < 0.05) return;  // dbl-click echo
+  if (measure.pts.length >= 2) clearMeasure();                                  // third click restarts
+  measure.pts.push(p.clone());
+  const dot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.2, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xff5c5c, depthTest: false }));
+  dot.renderOrder = 12;
+  dot.position.copy(p);
+  measure.markers.add(dot);
+  if (measure.pts.length === 2) {
+    const g = new THREE.BufferGeometry().setFromPoints(measure.pts);
+    measure.line = new THREE.Line(g,
+      new THREE.LineBasicMaterial({ color: 0xff5c5c, depthTest: false }));
+    measure.line.renderOrder = 12;
+    scene.add(measure.line);
+  }
+  showMeasure();
+}
+
+function showMeasure() {
+  if (measure.pts.length < 2) {
+    selInfo.textContent =
+      `measure: click the ${measure.pts.length === 0 ? 'first' : 'second'} point`;
+    return;
+  }
+  const [a, b] = measure.pts;
+  selInfo.textContent =
+    `measure: ${a.distanceTo(b).toFixed(2)} m · horizontal ` +
+    `${Math.hypot(a.x - b.x, a.z - b.z).toFixed(2)} · vertical ` +
+    `${Math.abs(a.y - b.y).toFixed(2)} · click to start over`;
+}
+
 renderer.domElement.addEventListener('pointerdown', e => downPos.set(e.clientX, e.clientY));
 renderer.domElement.addEventListener('pointerup', e => {
   if (walker.on) return;                                                  // walking
@@ -900,6 +960,18 @@ renderer.domElement.addEventListener('pointerup', e => {
     -(e.clientY / window.innerHeight) * 2 + 1,
   );
   raycaster.setFromCamera(ndc, camera);
+  if (measure.on) {
+    const targets = terrainMesh ? [terrainMesh, ...buildingsGroup.children] : buildingsGroup.children;
+    for (const h of raycaster.intersectObjects(targets, true)) {
+      if (h.object.userData.isHandle) continue;
+      let o = h.object;
+      while (o && o !== terrainMesh && !o.userData.isBuilding) o = o.parent;
+      if (o && o.userData.isBuilding && !o.visible) continue;   // hidden variant
+      measurePoint(h.point);
+      break;
+    }
+    return;
+  }
   const hits = raycaster.intersectObjects(buildingsGroup.children, true);
   let group = null;
   for (const h of hits) {
@@ -913,7 +985,7 @@ renderer.domElement.addEventListener('pointerup', e => {
 
 // double-click terrain or a building to move the orbit point there
 renderer.domElement.addEventListener('dblclick', e => {
-  if (walker.on) return;
+  if (walker.on || measure.on) return;
   const ndc = new THREE.Vector2(
     (e.clientX / window.innerWidth) * 2 - 1,
     -(e.clientY / window.innerHeight) * 2 + 1,
@@ -1206,6 +1278,8 @@ window.addEventListener('keydown', e => {
     return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); return; }
+  if (e.key === 'm') { setMeasure(!measure.on); return; }
+  if (e.key === 'Escape' && measure.on) { setMeasure(false); return; }
   if (e.key === 't') setMode('translate');
   if (e.key === 'r') setMode('rotate');
   if (e.key === 's') setMode('scale');
@@ -1229,6 +1303,7 @@ window.addEventListener('keydown', e => {
 
 document.getElementById('save').addEventListener('click', save);
 document.getElementById('walk').addEventListener('click', () => setWalk(!walker.on));
+document.getElementById('measure').addEventListener('click', () => setMeasure(!measure.on));
 
 // terraform pad: level the ground to the pad's base elevation (cut + fill)
 document.getElementById('addpad').addEventListener('click', () => {

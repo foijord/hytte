@@ -355,6 +355,26 @@ def main():
                            faceTex=f'web/tex/{tex_name}.jpg',
                            variant=key, variantLabel=None))
 
+    # --- shared outdoor roofed area (uterom) --------------------------------
+    # Replaces the old open roofed wing (936839960:2), which the new build
+    # occupies. Sited west of the cabin, pulled ~12 m back and cut into the
+    # mound on the west side - floor 4.10 NN2000 (1.0 m above annex level).
+    # Rotated toward the east (-40 vs the cabin's -69.4). Flat roof on posts,
+    # no walls; the 3 m depth runs into the slope so the cut stays ~1.1 m mean
+    # / ~2.3 m max (sheltered court against the rock). variant=None so it shows
+    # for every cabin variant. 15 m2 (5.0 wide along the slope x 3.0 deep).
+    # Clear of the new cabin and annex/naust.
+    ue, un, uw, ud, ubase, uang = 71415.0, 6458102.0, 5.0, 3.0, 4.10, -40.0
+    out.append(rec('newbuild:uterom:slab', ue, un, round(uw + 0.05, 2),
+                   round(ud + 0.05, 2), ubase - 0.35, 0.35, 0.35, 0.0,
+                   type='slab', flat=True, overhang=0.0, onParcel=False,
+                   angleDeg=uang, variant=None, variantLabel=None))
+    out.append(rec('newbuild:uterom', ue, un, uw, ud, ubase, 2.40, 2.40, 0.0,
+                   flat=True, overhang=0.3, open=True, angleDeg=uang,
+                   variant=None, variantLabel='Uterom · roofed ~30 m²'))
+    print(f"  Uterom: {uw}x{ud}={uw*ud:.0f} m2 roofed, floor {ubase:.2f}, "
+          f"E{ue} N{un} ang {uang:.0f} (west of cabin, cut into the mound)")
+
     tex = {d['key']: (d.get('wallTex'), d.get('roofTex')) for d in DESIGNS}
     for r in out:
         if r['type'] == 'cabin' and r.get('variant') in tex:

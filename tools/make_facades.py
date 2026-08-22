@@ -49,11 +49,14 @@ SHEETS = [
     ('falstad2.jpg', (0, 1), 10.8, [
         ('fac_falstad_road', 0.05, 3.40, 0.25),
     ]),
-    ('spangereid_ext.jpg', (0, 0), 10.6, [
+    # sea/road elevations are the 8.0 m walls (bredde); the 10.4 m lengde is
+    # the depth, shown in the side elevations. NOTE: re-run against the
+    # original spangereid_ext.jpg to rescale the committed crops to 8.0 m.
+    ('spangereid_ext.jpg', (0, 0), 8.0, [
         ('fac_spang_sea', 0.05, 2.70, 0.1),
         ('fac_spang_upper', 2.80, 5.65, 0.1),
     ]),
-    ('spangereid_ext.jpg', (0, 1), 10.6, [
+    ('spangereid_ext.jpg', (0, 1), 8.0, [
         ('fac_spang_road', 0.05, 5.45, 0.1),
     ]),
 ]

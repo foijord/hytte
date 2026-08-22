@@ -50,10 +50,10 @@ DESIGNS.append(
                                                             # derived
 DESIGNS.append(
     dict(key='F', label='Drømmehytten Spangereid · funkis', # drommehytten.no/hytter/spangereid:
-         form='stack', width=10.4, depth=8.0,               # 10.4x8.0 = grunnflate 83.2 =>
-         ground_h=2.75, terrace_depth=2.03,                 # true wall dims; terrace 21.1/10.4
-         gesims=5.49, mone=5.94, overhang=0.1,              # = 2.03 deep => upper 55.2 = loft;
-         wallTex='wall_spang', roofTex='roof_spang'))
+         form='stack', width=8.0, depth=10.4,               # bredde 8.0 (to the sea) x lengde
+         ground_h=2.75, terrace_depth=2.64,                 # 10.4 = grunnflate 83.2; deeper than
+         gesims=5.49, mone=5.94, overhang=0.1,              # wide, window wall (8.0) to the sea;
+         wallTex='wall_spang', roofTex='roof_spang'))       # terrace 21.1/8.0 = 2.64 deep;
                                                             # gesims 5.49 / mone 5.94, funkis
 WALLS_L = 11.15            # floor-plan drawing (Furutangen) only
 WALLS_W = 7.6
@@ -335,9 +335,9 @@ def main():
         'E': [(u_sea, -1, 10.3, b, 3.52, 'fac_falstad_sea'),
               (u_sea + 3.1, -1, 10.3, b + 5.06, 1.50, 'fac_falstad_cler'),
               (u_sea + 7.8, 1, 10.3, b, 3.44, 'fac_falstad_road')],
-        'F': [(u_sea, -1, 10.4, b, 2.75, 'fac_spang_sea'),
-              (u_sea + 2.03, -1, 10.4, b + 2.79, 2.90, 'fac_spang_upper'),
-              (u_sea + 8.0, 1, 10.4, b, 5.49, 'fac_spang_road')],
+        'F': [(u_sea, -1, 8.0, b, 2.75, 'fac_spang_sea'),
+              (u_sea + 2.64, -1, 8.0, b + 2.79, 2.90, 'fac_spang_upper'),
+              (u_sea + 10.4, 1, 8.0, b, 5.49, 'fac_spang_road')],
     }
     for key, items in OPEN.items():
         if any(r.get('variant') == key and r['type'] == 'cabin' for r in out):

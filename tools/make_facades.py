@@ -19,12 +19,21 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'web' / 'tex'
 OUT.mkdir(parents=True, exist_ok=True)
+# committed elevation sheets (reproducible); fall back to the old scratchpad
+DRAWINGS = ROOT / 'tools' / 'drawings'
 SCRATCH = Path(os.environ.get('LOCALAPPDATA', '')) / 'Temp' / 'claude' / \
     'C--Users-foeijord-Code-hytte' / 'df508fcc-9c6d-4069-b80b-9d512890f5b8' / 'scratchpad'
 
 
-def quadrant(src, qc, qr):
-    im = Image.open(SCRATCH / src)
+def source(src):
+    for base in (DRAWINGS, SCRATCH):
+        if (base / src).exists():
+            return base / src
+    return None
+
+
+def quadrant(path, qc, qr):
+    im = Image.open(path)
     w, h = im.size
     return im.crop((qc * w // 2, qr * h // 2, (qc + 1) * w // 2, (qr + 1) * h // 2))
 
@@ -49,20 +58,25 @@ SHEETS = [
     ('falstad2.jpg', (0, 1), 10.8, [
         ('fac_falstad_road', 0.05, 3.40, 0.25),
     ]),
-    # sea/road elevations are the 8.0 m walls (bredde); the 10.4 m lengde is
-    # the depth, shown in the side elevations. NOTE: re-run against the
-    # original spangereid_ext.jpg to rescale the committed crops to 8.0 m.
-    ('spangereid_ext.jpg', (0, 0), 8.0, [
+    # sea/road elevations are the left column: the 8.0 m walls (bredde) whose
+    # roof reads as a horizontal edge; the 10.4 m lengde is the depth, shown
+    # in the right-column side elevations (mono roof as a diagonal). env_w is
+    # the dark extent = wall 8.0 + 2 x 0.1 m roof overhang.
+    ('spangereid_ext.jpg', (0, 0), 8.2, [
         ('fac_spang_sea', 0.05, 2.70, 0.1),
         ('fac_spang_upper', 2.80, 5.65, 0.1),
     ]),
-    ('spangereid_ext.jpg', (0, 1), 8.0, [
+    ('spangereid_ext.jpg', (0, 1), 8.2, [
         ('fac_spang_road', 0.05, 5.45, 0.1),
     ]),
 ]
 
 for src, (qc, qr), env_w, bands in SHEETS:
-    q = quadrant(src, qc, qr)
+    path = source(src)
+    if path is None:
+        print(f'{src}: source not found, skipping ({[b[0] for b in bands]})')
+        continue
+    q = quadrant(path, qc, qr)
     x0, x1, yb = building_extent(q)
     ppm = (x1 - x0 + 1) / env_w
     print(f'{src} q{qc}{qr}: building x {x0}..{x1}, baseline y {yb}, {ppm:.1f} px/m')

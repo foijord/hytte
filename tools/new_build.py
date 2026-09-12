@@ -49,12 +49,34 @@ DESIGNS.append(
                                                             # 3.52/6.56 published, attach/back
                                                             # derived
 DESIGNS.append(
+    dict(key='G', label='Familiehytta Mjuken 75 · 27°',     # familiehytta.no/hyttetyper/
+         form='gable', walls_l=13.55, walls_w=6.08,         # mjuken-75: lengde 13.55,
+         pitch=27.0, wall_h=2.84, overhang=0.5,             # bredde 7.5 (= 6.08 body + the
+         bod=(2.86, 1.48, 2.40),                            # 1.48 bod/platting bump measured
+         wallTex='wall_mjuk', roofTex='roof_mjuk'))         # off the plantegning), gesims
+                                                            # 2.84, monehoyde 4.41, 27 deg,
+                                                            # BYA 93.9 / T-BRA 82 / BRA 73.4,
+                                                            # 4 bedrooms on one level, roofed
+                                                            # terrasse 2.6 deep at the gable
+DESIGNS.append(
     dict(key='F', label='Drømmehytten Spangereid · funkis', # drommehytten.no/hytter/spangereid:
          form='stack', width=8.0, depth=10.4,               # bredde 8.0 (to the sea) x lengde
          ground_h=2.75, terrace_depth=2.64,                 # 10.4 = grunnflate 83.2; deeper than
          gesims=5.49, mone=5.94, overhang=0.1,              # wide, window wall (8.0) to the sea;
          wallTex='wall_spang', roofTex='roof_spang'))       # terrace 21.1/8.0 = 2.64 deep;
                                                             # gesims 5.49 / mone 5.94, funkis
+DESIGNS.append(
+    dict(key='H', label='Familiehytta Furutangen 85 · 30°', # familiehytta.no/hyttetyper/
+         form='gable', walls_l=12.35, walls_w=7.41,         # furutangen-85: lengde 12.35,
+         pitch=30.0, wall_h=2.8, overhang=0.6,              # bredde 8.85 (= 7.41 body + the
+         bod=(3.44, 1.48, 2.40),                            # 1.48 bod/platting bump, measured
+         wallTex='wall_furu', roofTex='roof_furu'))         # off the plantegning), gesims 2.8,
+                                                            # hoyde 5 (7.41 at 30 deg gives
+                                                            # 4.94), BYA 103.6, BRA 83, TBA 25.
+                                                            # Same envelope for both variants:
+                                                            # med hems (2 sov + hems, T-BRA 89)
+                                                            # and ett plan (3 sov, terrasse 20)
+
 WALLS_L = 11.15            # floor-plan drawing (Furutangen) only
 WALLS_W = 7.6
 PITCH = 30.0
@@ -144,6 +166,19 @@ def main():
         return rec(f'{cabin["id"]}:deck', eD, nD, DECK_D, round(W + 0.05, 2),
                    elev - STORAGE_H, STORAGE_H, STORAGE_H, 0.0,
                    type='slab', flat=True, overhang=0.0,
+                   variant=cabin['variant'], variantLabel=cabin['variantLabel'])
+
+    def side_annex(cabin, L, W, spec, ov):
+        """Cold storage (bod) bumping out of one long wall at the road end,
+        under its own low flat roof - Mjuken 75 keeps it outside the heated
+        body, which is why bredde 7.5 > the 6.08 the ridge height derives
+        from. Sited on the v- side (away from the uterom to the west)."""
+        bl, bd, bh = spec
+        u_c = u_sea + L - bl / 2
+        v_c = v_deck - (W / 2 + bd / 2)
+        eA, nA = to_en(u_c, v_c)
+        return rec(f'{cabin["id"]}:bod', eA, nA, round(bl, 2), round(bd, 2),
+                   cabin['base'], bh, bh, 0.0, flat=True, overhang=ov,
                    variant=cabin['variant'], variantLabel=cabin['variantLabel'])
 
     def mono_cabin(id_, variant, label, depth, width, pitch, high_wall, ov):
@@ -302,6 +337,8 @@ def main():
                                 d['wall_h'], d['overhang'])
             L, W = d['walls_l'], d['walls_w']
         out += [cabin, slab(cabin, L, W), fit_deck(cabin, W)]
+        if d.get('bod'):
+            out.append(side_annex(cabin, L, W, d['bod'], d['overhang']))
         print(f"  {d['label']}: walls {L}x{W}, high point abs {base + cabin['ridge']:.2f}")
 
     def openings(key, items):
@@ -312,6 +349,18 @@ def main():
             u_c = u_f + sgn * 0.04
             eO, nO = to_en(u_c, v_deck + v_off)
             out_o.append(rec(f'newbuild:{key}:o{i}', eO, nO, 0.1, round(wdt, 2),
+                             sill, hgt, hgt, 0.0, type=kind, flat=True,
+                             overhang=0.0, onParcel=False, noCut=True,
+                             variant=key, variantLabel=None))
+        return out_o
+
+    def side_openings(key, items):
+        """Openings on a LONG wall (panel thin across v, width along u).
+        items: (u_off, v_face, out_dir, width, sill_abs, h, kind)."""
+        out_o = []
+        for i, (u_off, v_f, sgn, wdt, sill, hgt, kind) in enumerate(items):
+            eO, nO = to_en(u_off, v_deck + v_f + sgn * 0.04)
+            out_o.append(rec(f'newbuild:{key}:s{i}', eO, nO, round(wdt, 2), 0.1,
                              sill, hgt, hgt, 0.0, type=kind, flat=True,
                              overhang=0.0, onParcel=False, noCut=True,
                              variant=key, variantLabel=None))
@@ -330,6 +379,29 @@ def main():
         'C': [(u_sea, -1, -1.6, 5.0, b + 0.5, 1.6, G),
               (u_sea, -1, 2.6, 1.8, b + 0.05, 2.05, G),
               (u_sea + 9.3, 1, 3.0, 0.95, b + 1.02, 2.05, D_)],
+        # Mjuken 75: terrasse gable toward the sea - dining window + slider
+        # onto the terrasse, small window high in the gable (Trend elevation)
+        'G': [(u_sea, -1, 1.5, 2.4, b + 0.6, 1.6, G),
+              (u_sea, -1, -1.5, 1.7, b + 0.05, 2.05, G),
+              (u_sea, -1, 0.0, 0.9, b + 3.1, 0.6, G)],
+        # Furutangen 85: same idea, wider gable (7.41) toward the terrasse
+        'H': [(u_sea, -1, 1.7, 2.6, b + 0.6, 1.6, G),
+              (u_sea, -1, -1.6, 1.7, b + 0.05, 2.05, G),
+              (u_sea, -1, 0.0, 1.2, b + 3.2, 0.8, G)],
+    }
+    # entrance + living-room glazing on the long facades (plantegning: entre
+    # beside the platting on the bod side, stue windows toward the terrasse)
+    SIDE = {
+        'G': [(u_sea + 9.9, -6.08 / 2, -1, 0.95, b + 0.05, 2.05, D_),
+              (u_sea + 2.2, -6.08 / 2, -1, 1.6, b + 0.7, 1.4, G),
+              (u_sea + 2.6, 6.08 / 2, 1, 2.6, b + 0.7, 1.4, G),
+              (u_sea + 6.3, 6.08 / 2, 1, 1.2, b + 0.9, 1.2, G)],
+        # Furutangen 85: entre onto the platting just clear of the bod
+        # (plantegning: bod runs u 8.9..12.35 from the terrasse gable)
+        'H': [(u_sea + 8.1, -7.41 / 2, -1, 0.95, b + 0.05, 2.05, D_),
+              (u_sea + 2.2, -7.41 / 2, -1, 1.6, b + 0.7, 1.4, G),
+              (u_sea + 2.0, 7.41 / 2, 1, 2.4, b + 0.9, 1.2, G),
+              (u_sea + 5.0, 7.41 / 2, 1, 1.2, b + 0.9, 1.2, G)],
     }
     # real elevation crops applied as full facade bands (Drommehytten)
     FACADES = {
@@ -343,6 +415,9 @@ def main():
     for key, items in OPEN.items():
         if any(r.get('variant') == key and r['type'] == 'cabin' for r in out):
             out += openings(key, items)
+    for key, items in SIDE.items():
+        if any(r.get('variant') == key and r['type'] == 'cabin' for r in out):
+            out += side_openings(key, items)
     for key, items in FACADES.items():
         if not any(r.get('variant') == key and r['type'] == 'cabin' for r in out):
             continue

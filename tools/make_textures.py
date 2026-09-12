@@ -16,6 +16,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'web' / 'tex'
 OUT.mkdir(parents=True, exist_ok=True)
+DRAWINGS = ROOT / 'tools' / 'drawings'      # product photos kept with the repo
 SCRATCH = Path(os.environ.get('LOCALAPPDATA', '')) / 'Temp' / 'claude' / \
     'C--Users-foeijord-Code-hytte' / 'df508fcc-9c6d-4069-b80b-9d512890f5b8' / 'scratchpad'
 
@@ -25,7 +26,9 @@ rng = np.random.default_rng(437109)
 
 def sample(img_name, box, fallback):
     """Median color of a crop box (fractions of width/height)."""
-    p = SCRATCH / img_name
+    p = DRAWINGS / img_name
+    if not p.exists():
+        p = SCRATCH / img_name
     if not p.exists():
         return np.array(fallback, dtype=float)
     im = np.asarray(Image.open(p).convert('RGB'), dtype=float)
@@ -85,6 +88,22 @@ def seams(base, seam_m=0.5):
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+def sod(base, tuft_m=0.08):
+    """Tileable torvtak: grass mat with tufts and a slight tone drift."""
+    img = np.tile(base, (SIZE, SIZE, 1)).astype(float)
+    drift = rng.normal(0, 1, (SIZE // 8, SIZE // 8, 1))
+    drift = np.kron(drift, np.ones((8, 8, 1)))            # soft patchiness
+    img += drift * 9
+    px = max(2, int(tuft_m / 2.0 * SIZE))
+    for _ in range(1400):                                 # blades / tufts
+        y, x = rng.integers(0, SIZE, 2)
+        tone = 1 + rng.normal(0, 0.18)
+        h = rng.integers(px, 3 * px)
+        img[y:y + h, x:x + 1] = np.clip(base * tone, 0, 255)
+    img += rng.normal(0, 4, (SIZE, SIZE, 1))
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
 def save(name, arr):
     Image.fromarray(arr).save(OUT / f'{name}.png', optimize=True)
     print(f'{name}: rgb {arr.reshape(-1,3).mean(axis=0).astype(int)}')
@@ -100,6 +119,11 @@ spang_wall = sample('spangereid_ext.jpg', (0.12, 0.62, 0.30, 0.80), (185, 168, 1
 spang_roof = np.array((45, 45, 48), dtype=float)          # dark flat roof
 furu_wall = np.array((110, 82, 58), dtype=float)          # familiehytta brown stain
 furu_roof = np.array((70, 66, 62), dtype=float)
+# Mjuken 75: dark brown-stained STANDING panel + torvtak (the hero render's
+# roof; shingle is the catalogue standard). Sunset render, so the sampled
+# sunlit gable runs warm - values matched by eye against the shaded facade.
+mjuk_wall = np.array((92, 76, 60), dtype=float)           # dark brown stain
+mjuk_roof = sample('mjuken_ext.jpg', (0.28, 0.40, 0.55, 0.47), (74, 84, 46))
 
 save('wall_frem', planks(frem_wall))                      # Frem 80 + 95
 save('roof_frem', tiles(frem_roof))
@@ -109,4 +133,7 @@ save('wall_falstad', planks(falstad_wall))                # Falstad
 save('roof_falstad', tiles(falstad_roof))
 save('wall_spang', planks(spang_wall, plank_m=0.15))      # Spangereid funkis
 save('roof_spang', seams(spang_roof))
+save('wall_mjuk', planks(mjuk_wall, horizontal=False,     # Mjuken 75: standing
+                         plank_m=0.15, jitter=0.08))      # lavepanel
+save('roof_mjuk', sod(mjuk_roof))                         # torvtak
 print('done ->', OUT)

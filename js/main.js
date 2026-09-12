@@ -218,6 +218,8 @@ function addWater() {
   scene.add(water);
 }
 
+const parcelPaths = [];        // boundary rings at terrain height, for snapping
+
 async function addParcel() {
   const gj = await (await fetch('data/property_437_109.geojson')).json();
   const m = terrainMeta;
@@ -232,11 +234,16 @@ async function addParcel() {
         for (let s = 0; s < steps; s++) {
           const e = e0 + (e1 - e0) * s / steps;
           const n = n0 + (n1 - n0) * s / steps;
-          pts.push(new THREE.Vector3(e - m.originE, heightAt(e, n) + 0.35, m.originN - n));
+          pts.push(new THREE.Vector3(e - m.originE, heightAt(e, n), m.originN - n));
         }
       }
       pts.push(pts[0].clone());
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      parcelPaths.push(pts.map(v => v.clone()));
+      // the drawn line floats 0.35 m so it stays visible over the terrain;
+      // parcelPaths keeps the on-ground copy so snapped boundary points are
+      // real ground points
+      const geo = new THREE.BufferGeometry().setFromPoints(
+        pts.map(v => new THREE.Vector3(v.x, v.y + 0.35, v.z)));
       scene.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xffe95c })));
     }
   }
@@ -403,6 +410,7 @@ function roofGeometry(rec) {
 
 function rebuildBuilding(group) {
   const rec = group.userData.rec;
+  snapCache.delete(group);            // corners/edges change with the geometry
   for (const child of [...group.children]) {
     if (!child.userData.part) continue;
     group.remove(child);
@@ -703,16 +711,7 @@ function positionLabel(group) {
   }
 }
 
-function refreshLabel(group) {
-  const old = group.userData.label;
-  if (old) {
-    labelGroup.remove(old);
-    old.material.map.dispose();
-    old.material.dispose();
-    group.userData.label = null;
-  }
-  if (!labelsOn || !group.userData.rec.onParcel || !group.visible) return;
-  const text = labelText(group);
+function textSprite(text, color, h = 1.3) {
   const c = document.createElement('canvas');
   let ctx = c.getContext('2d');
   ctx.font = '600 30px system-ui, sans-serif';
@@ -724,7 +723,7 @@ function refreshLabel(group) {
   ctx.beginPath();
   ctx.roundRect(0, 0, c.width, c.height, 10);
   ctx.fill();
-  ctx.fillStyle = '#ffe95c';
+  ctx.fillStyle = color;
   ctx.textBaseline = 'middle';
   ctx.fillText(text, 14, c.height / 2 + 1);
   const tex = new THREE.CanvasTexture(c);
@@ -733,8 +732,20 @@ function refreshLabel(group) {
     map: tex, depthTest: false, transparent: true,
   }));
   sprite.renderOrder = 10;
-  const h = 1.3;
   sprite.scale.set(h * c.width / c.height, h, 1);
+  return sprite;
+}
+
+function refreshLabel(group) {
+  const old = group.userData.label;
+  if (old) {
+    labelGroup.remove(old);
+    old.material.map.dispose();
+    old.material.dispose();
+    group.userData.label = null;
+  }
+  if (!labelsOn || !group.userData.rec.onParcel || !group.visible) return;
+  const sprite = textSprite(labelText(group), '#ffe95c');
   group.userData.label = sprite;
   labelGroup.add(sprite);
   positionLabel(group);
@@ -804,7 +815,7 @@ function select(group) {
 function updateSelInfo() {
   document.getElementById('editrow').style.display = selected ? '' : 'none';
   if (!selected) {
-    selInfo.textContent = 'click a building to select · m: measure · t/r/s: mode · g: gable · e/E: eave · o/O: overhang · d: duplicate · del: remove';
+    selInfo.textContent = 'click a building to select · m: measure (snaps to corners) · t/r/s: mode · g: gable · e/E: eave · o/O: overhang · d: duplicate · del: remove';
     return;
   }
   const r = selected.userData.rec;
@@ -891,10 +902,98 @@ tcRoof.addEventListener('objectChange', () => {
 });
 
 // ------------------------------------------------------------- measure tool
-// point-to-point ruler: click two points on the terrain or any building to
-// read the true 3D distance, independent of the stored w/d parameters.
-const measure = { on: false, pts: [], markers: new THREE.Group(), line: null };
+// point-to-point ruler: click two points to read the true 3D distance,
+// independent of the stored w/d parameters. Clicks SNAP to the nearest
+// building corner, building edge or parcel-boundary point within SNAP_PX of
+// the cursor, falling back to the raw surface hit, so facade-to-facade and
+// corner-to-boundary readings are exact instead of eyeballed. Hold Shift to
+// take a free surface point.
+const SNAP_PX = 16;              // snap radius in screen pixels
+const SNAP_BONUS = { corner: 10, boundary: 5, edge: 0, surface: 0 };  // priority
+const measure = {
+  on: false, pts: [], kinds: [], markers: new THREE.Group(),
+  line: null, hover: null, hoverLine: null, label: null, snapOff: false,
+};
 scene.add(measure.markers);
+const snapCache = new WeakMap();   // group -> {corners, edges, center, radius}
+
+function snapData(group) {
+  let d = snapCache.get(group);
+  if (d) return d;
+  const corners = [], edges = [], seen = new Set();
+  const box = new THREE.Box3();
+  for (const child of group.children) {
+    if (!child.isLineSegments || !child.userData.part) continue;
+    const pos = child.geometry.getAttribute('position');
+    for (let i = 0; i + 1 < pos.count; i += 2) {
+      const a = new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(child.matrix);
+      const b = new THREE.Vector3().fromBufferAttribute(pos, i + 1).applyMatrix4(child.matrix);
+      edges.push([a, b]);
+      box.expandByPoint(a); box.expandByPoint(b);
+      for (const v of [a, b]) {
+        const k = `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`;
+        if (!seen.has(k)) { seen.add(k); corners.push(v); }
+      }
+    }
+  }
+  const sphere = box.isEmpty() ? null : box.getBoundingSphere(new THREE.Sphere());
+  d = { corners, edges, sphere };
+  snapCache.set(group, d);
+  return d;
+}
+
+function toScreen(v) {
+  const p = v.clone().project(camera);
+  if (p.z > 1) return null;                       // behind the camera
+  return new THREE.Vector2((p.x + 1) / 2 * window.innerWidth,
+                           (1 - p.y) / 2 * window.innerHeight);
+}
+
+// nearest building corner / edge / boundary point to the cursor, else the
+// raw surface hit. Returns {point, kind, id}.
+const _segPt = new THREE.Vector3(), _rayPt = new THREE.Vector3();
+
+function snapCandidate(px, fallback) {
+  if (measure.snapOff) return fallback;
+  const ray = raycaster.ray;
+  let best = null;
+  const consider = (p, kind, id) => {
+    const sp = toScreen(p);
+    if (!sp) return;
+    const dpx = sp.distanceTo(px);
+    if (dpx > SNAP_PX) return;
+    const score = dpx - SNAP_BONUS[kind];
+    const cam = camera.position.distanceTo(p);
+    if (!best || score < best.score - 0.01 ||
+        (Math.abs(score - best.score) <= 0.01 && cam < best.cam)) {
+      best = { point: p.clone(), kind, id, score, cam };
+    }
+  };
+  for (const g of buildingsGroup.children) {
+    if (!g.visible) continue;
+    g.updateMatrixWorld();
+    const d = snapData(g);
+    if (!d.sphere) continue;
+    const c = d.sphere.center.clone().applyMatrix4(g.matrixWorld);
+    const scl = Math.max(g.scale.x, g.scale.y, g.scale.z);
+    if (ray.distanceToPoint(c) > d.sphere.radius * scl + 2) continue;   // cheap reject
+    const id = g.userData.rec.id;
+    for (const v of d.corners) consider(v.clone().applyMatrix4(g.matrixWorld), 'corner', id);
+    for (const [a, b] of d.edges) {
+      const p0 = a.clone().applyMatrix4(g.matrixWorld);
+      const p1 = b.clone().applyMatrix4(g.matrixWorld);
+      ray.distanceSqToSegment(p0, p1, _rayPt, _segPt);
+      consider(_segPt, 'edge', id);
+    }
+  }
+  for (const path of parcelPaths) {
+    for (let i = 0; i + 1 < path.length; i++) {
+      if (ray.distanceSqToSegment(path[i], path[i + 1], _rayPt, _segPt) > 900) continue;
+      consider(_segPt, 'boundary', 'parcel 437/109');
+    }
+  }
+  return best ? { point: best.point, kind: best.kind, id: best.id } : fallback;
+}
 
 function setMeasure(on) {
   measure.on = on;
@@ -905,52 +1004,194 @@ function setMeasure(on) {
   else updateSelInfo();
 }
 
-function clearMeasure() {
-  measure.pts.length = 0;
-  for (const m of [...measure.markers.children]) {
-    measure.markers.remove(m); m.geometry.dispose(); m.material.dispose();
-  }
-  if (measure.line) {
-    scene.remove(measure.line);
-    measure.line.geometry.dispose(); measure.line.material.dispose();
-    measure.line = null;
-  }
+function disposeObj(o, parent) {
+  if (!o) return;
+  parent.remove(o);
+  o.geometry?.dispose();
+  o.material?.map?.dispose();
+  o.material?.dispose();
 }
 
-function measurePoint(p) {
-  if (measure.pts.length === 1 && measure.pts[0].distanceTo(p) < 0.05) return;  // dbl-click echo
-  if (measure.pts.length >= 2) clearMeasure();                                  // third click restarts
-  measure.pts.push(p.clone());
+function clearMeasure() {
+  measure.pts.length = 0;
+  measure.kinds.length = 0;
+  for (const m of [...measure.markers.children]) disposeObj(m, measure.markers);
+  disposeObj(measure.line, scene); measure.line = null;
+  disposeObj(measure.label, scene); measure.label = null;
+  clearHover();
+}
+
+function clearHover() {
+  disposeObj(measure.hover, scene); measure.hover = null;
+  disposeObj(measure.hoverLine, scene); measure.hoverLine = null;
+}
+
+const SNAP_COLOR = { corner: 0x5cff8f, edge: 0x5cd6ff, boundary: 0xffe95c, surface: 0xff5c5c };
+
+function marker(p, kind, radius) {
   const dot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0xff5c5c, depthTest: false }));
+    new THREE.SphereGeometry(radius, 16, 12),
+    new THREE.MeshBasicMaterial({ color: SNAP_COLOR[kind], depthTest: false }));
   dot.renderOrder = 12;
   dot.position.copy(p);
-  measure.markers.add(dot);
+  return dot;
+}
+
+function segment(a, b, color, dashed) {
+  const g = new THREE.BufferGeometry().setFromPoints([a, b]);
+  const mat = dashed
+    ? new THREE.LineDashedMaterial({ color, depthTest: false, dashSize: 0.6, gapSize: 0.4 })
+    : new THREE.LineBasicMaterial({ color, depthTest: false });
+  const line = new THREE.Line(g, mat);
+  if (dashed) line.computeLineDistances();
+  line.renderOrder = 12;
+  return line;
+}
+
+// live preview under the cursor: the snap marker, and while the first point
+// is down, the provisional span and its length
+function hoverMeasure(px) {
+  clearHover();
+  if (!measure.on || measure.pts.length >= 2) { showMeasure(); return; }
+  const hit = pickPoint(px);
+  if (!hit) { showMeasure(); return; }
+  measure.hover = marker(hit.point, hit.kind, 0.12);
+  scene.add(measure.hover);
+  if (measure.pts.length === 1) {
+    measure.hoverLine = segment(measure.pts[0], hit.point, 0xff5c5c, true);
+    scene.add(measure.hoverLine);
+  }
+  showMeasure(hit);
+}
+
+function measurePoint(hit) {
+  if (measure.pts.length === 1 && measure.pts[0].distanceTo(hit.point) < 0.02) return;  // dbl-click echo
+  if (measure.pts.length >= 2) clearMeasure();                                          // third click restarts
+  measure.pts.push(hit.point.clone());
+  measure.kinds.push(hit);
+  measure.markers.add(marker(hit.point, hit.kind, 0.14));
   if (measure.pts.length === 2) {
-    const g = new THREE.BufferGeometry().setFromPoints(measure.pts);
-    measure.line = new THREE.Line(g,
-      new THREE.LineBasicMaterial({ color: 0xff5c5c, depthTest: false }));
-    measure.line.renderOrder = 12;
+    clearHover();
+    measure.line = segment(measure.pts[0], measure.pts[1], 0xff5c5c, false);
     scene.add(measure.line);
+    const [a, b] = measure.pts;
+    measure.label = textSprite(`${a.distanceTo(b).toFixed(2)} m`, '#ff9c9c', 1.1);
+    measure.label.position.lerpVectors(a, b, 0.5).y += 0.8;
+    scene.add(measure.label);
   }
   showMeasure();
 }
 
-function showMeasure() {
-  if (measure.pts.length < 2) {
+const KIND_TEXT = {
+  corner: 'corner', edge: 'edge', boundary: 'parcel boundary', surface: 'surface',
+};
+
+function showMeasure(hover) {
+  const shift = measure.snapOff ? ' · snap off (shift)' : '';
+  if (measure.pts.length === 0) {
+    const at = hover ? ` · at ${KIND_TEXT[hover.kind]}${hover.id ? ` of ${hover.id}` : ''}` : '';
+    selInfo.textContent = `measure: click the first point${at}${shift}`;
+    return;
+  }
+  if (measure.pts.length === 1) {
+    const a = measure.pts[0];
+    if (!hover) { selInfo.textContent = `measure: click the second point${shift}`; return; }
+    const b = hover.point;
     selInfo.textContent =
-      `measure: click the ${measure.pts.length === 0 ? 'first' : 'second'} point`;
+      `measure: ${a.distanceTo(b).toFixed(2)} m · horizontal ` +
+      `${Math.hypot(a.x - b.x, a.z - b.z).toFixed(2)} · vertical ` +
+      `${Math.abs(a.y - b.y).toFixed(2)} · to ${KIND_TEXT[hover.kind]}` +
+      `${hover.id ? ` of ${hover.id}` : ''}${shift}`;
     return;
   }
   const [a, b] = measure.pts;
+  const from = measure.kinds[0], to = measure.kinds[1];
   selInfo.textContent =
     `measure: ${a.distanceTo(b).toFixed(2)} m · horizontal ` +
     `${Math.hypot(a.x - b.x, a.z - b.z).toFixed(2)} · vertical ` +
-    `${Math.abs(a.y - b.y).toFixed(2)} · click to start over`;
+    `${Math.abs(a.y - b.y).toFixed(2)} · ${KIND_TEXT[from.kind]} → ${KIND_TEXT[to.kind]}` +
+    ' · click to start over';
+}
+
+// current (excavated) terrain height in scene coordinates, bilinear over the
+// mesh's own vertices - so it follows the carved ground, not the raw DTM
+function surfaceY(x, z) {
+  const m = terrainMeta;
+  if (!terrainGeo) return null;
+  const fx = (x + m.originE - m.e0) / m.res;
+  const fz = (m.n0 - (m.originN - z)) / m.res;
+  if (fx < 0 || fz < 0 || fx > m.cols - 1.001 || fz > m.rows - 1.001) return null;
+  const j = Math.floor(fx), i = Math.floor(fz);
+  const dx = fx - j, dz = fz - i;
+  const a = terrainGeo.attributes.position.array, w = m.cols;
+  const y = k => a[k * 3 + 1];
+  return (y(i * w + j) * (1 - dx) + y(i * w + j + 1) * dx) * (1 - dz)
+       + (y((i + 1) * w + j) * (1 - dx) + y((i + 1) * w + j + 1) * dx) * dz;
+}
+
+// where the cursor ray meets the ground. Marching the heightmap costs a few
+// microseconds; raycasting the 1200x1200 terrain mesh would cost ~100 ms and
+// the hover preview runs on every pointer move.
+const _march = new THREE.Vector3();
+
+function terrainRayPoint(ray) {
+  const STEP = 0.5, MAX = 900;
+  let prevD = 0, prevAbove = null;
+  for (let d = 0.5; d < MAX; d += STEP) {
+    _march.copy(ray.origin).addScaledVector(ray.direction, d);
+    const y = surfaceY(_march.x, _march.z);
+    if (y == null) { prevAbove = null; prevD = d; continue; }
+    const above = _march.y > y;
+    if (prevAbove === true && !above) {                    // crossed the ground
+      let lo = prevD, hi = d;
+      for (let k = 0; k < 24; k++) {
+        const mid = (lo + hi) / 2;
+        _march.copy(ray.origin).addScaledVector(ray.direction, mid);
+        const ym = surfaceY(_march.x, _march.z);
+        if (ym == null) break;
+        if (_march.y > ym) lo = mid; else hi = mid;
+      }
+      return _march.copy(ray.origin).addScaledVector(ray.direction, (lo + hi) / 2).clone();
+    }
+    prevAbove = above; prevD = d;
+  }
+  return null;
+}
+
+// surface hit under the cursor, snapped to a corner/edge/boundary if one is
+// close enough on screen
+function pickPoint(px) {
+  const ndc = new THREE.Vector2((px.x / window.innerWidth) * 2 - 1,
+                                -(px.y / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  let fallback = null;
+  for (const h of raycaster.intersectObjects(buildingsGroup.children, true)) {
+    if (h.object.userData.isHandle) continue;
+    let o = h.object;
+    while (o && !o.userData.isBuilding) o = o.parent;
+    if (!o || !o.visible) continue;                        // hidden variant
+    fallback = { point: h.point.clone(), kind: 'surface', id: o.userData.rec.id, dist: h.distance };
+    break;
+  }
+  const ground = terrainRayPoint(raycaster.ray);
+  if (ground) {
+    const gd = raycaster.ray.origin.distanceTo(ground);
+    if (!fallback || gd < fallback.dist) {
+      fallback = { point: ground, kind: 'surface', id: 'terrain', dist: gd };
+    }
+  }
+  return snapCandidate(px, fallback);
 }
 
 renderer.domElement.addEventListener('pointerdown', e => downPos.set(e.clientX, e.clientY));
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!measure.on || walker.on) return;
+  measure.snapOff = e.shiftKey;
+  hoverMeasure(new THREE.Vector2(e.clientX, e.clientY));
+});
+renderer.domElement.addEventListener('pointerleave', () => {
+  if (measure.on) { clearHover(); showMeasure(); }
+});
 renderer.domElement.addEventListener('pointerup', e => {
   if (walker.on) return;                                                  // walking
   if (tc.dragging || tc.axis || tcRoof.dragging || tcRoof.axis) return;   // gizmo interaction
@@ -961,15 +1202,9 @@ renderer.domElement.addEventListener('pointerup', e => {
   );
   raycaster.setFromCamera(ndc, camera);
   if (measure.on) {
-    const targets = terrainMesh ? [terrainMesh, ...buildingsGroup.children] : buildingsGroup.children;
-    for (const h of raycaster.intersectObjects(targets, true)) {
-      if (h.object.userData.isHandle) continue;
-      let o = h.object;
-      while (o && o !== terrainMesh && !o.userData.isBuilding) o = o.parent;
-      if (o && o.userData.isBuilding && !o.visible) continue;   // hidden variant
-      measurePoint(h.point);
-      break;
-    }
+    measure.snapOff = e.shiftKey;
+    const hit = pickPoint(new THREE.Vector2(e.clientX, e.clientY));
+    if (hit) measurePoint(hit);
     return;
   }
   const hits = raycaster.intersectObjects(buildingsGroup.children, true);
@@ -1109,7 +1344,10 @@ window.addEventListener('pointerup', e => {
   }
   if (e.pointerId === walker.lookPtr) walker.lookPtr = null;
 });
-window.addEventListener('keyup', e => walker.keys.delete(e.code));
+window.addEventListener('keyup', e => {
+  walker.keys.delete(e.code);
+  if (e.key === 'Shift' && measure.on) { measure.snapOff = false; showMeasure(); }
+});
 
 let customCount = 0;
 let dirty = false;
@@ -1278,6 +1516,7 @@ window.addEventListener('keydown', e => {
     return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); return; }
+  if (e.key === 'Shift' && measure.on) { measure.snapOff = true; showMeasure(); return; }
   if (e.key === 'm') { setMeasure(!measure.on); return; }
   if (e.key === 'Escape' && measure.on) { setMeasure(false); return; }
   if (e.key === 't') setMode('translate');

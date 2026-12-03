@@ -9,6 +9,11 @@ Each design in DESIGNS gets, auto-fitted to its cabin:
 No auto-leveling pad: natural rock meets the slab (minst mulig
 terrenginngrep for the dispensation); place manual pads in the viewer
 where targeted leveling is wanted.
+The concrete records (type 'slab') alone define the excavation and carry a
+groundwork role - 'slab' (insulated, under heated rooms), 'cold'
+(uninsulated: bod, uterom) or 'bunker' (the room under the terrace) - and a
+display name; js/groundwork.js turns them into blasting and material
+quantities. Cabin volumes never carve the terrain: they sit on their slab.
 Gable window wall toward the sea on the old sea-facade line, centered on
 the old deck position. Slab top at 3.55 NN2000 (old deck top + 0.06).
 """
@@ -82,7 +87,14 @@ WALLS_W = 7.6
 PITCH = 30.0
 WALL_H = 2.8
 OVERHANG = 0.6
-STORAGE_H = 1.9            # m, under-deck room headroom
+STORAGE_H = 1.9            # m, under-deck room CLEAR headroom (floor to roof-slab underside)
+BUNKER_ROOF = 0.25         # m, its roof slab carrying the terrace, incl. surfacing
+# owner 2026-12-03: level ground at the bunker floor in front of its door
+# (sea side, toward the naust). The rock there falls to the floor level
+# about 4 m out (0.25 m DTM) and on down ~1 m to the naust floor, so the
+# level area stops at 4 m: cut only, no fill bank. Written as the record's
+# cut extent beyond the 0.5 m working space (js/groundwork.js), 3.5 + 0.5.
+BUNKER_LEVEL = 3.5
 GROUND_STEP = 0.06         # m, the deck surface sits this far below slab top
 DECK_D = 3.0               # m, deck depth in front of the sea wall
 WALL_EXT = 0.25            # exterior wall thickness (floor plan)
@@ -126,14 +138,16 @@ def main():
     base = deck_top + 0.06                    # slab just above the old deck top
 
     def rec(id_, cE_, cN_, w, d, b, eave_, ridge_, pitch, **kw):
-        r = {'id': id_, 'type': kw.pop('type', 'cabin'), 'onParcel': True,
+        kind = kw.pop('type', 'cabin')
+        r = {'id': id_, 'type': kind, 'onParcel': True,
              'cE': cE_, 'cN': cN_, 'w': w, 'd': d, 'angleDeg': ang,
              'base': round(b, 2), 'height': round(ridge_, 2),
              'flat': kw.pop('flat', False),
              'eave': round(eave_, 2), 'ridge': round(ridge_, 2),
              'ridgeAxis': 'w', 'pitchDeg': pitch,
              'overhang': kw.pop('overhang', OVERHANG),
-             'open': False, 'backWall': None, 'footprint': []}
+             'open': False, 'backWall': None, 'footprint': [],
+             'noCut': kind != 'slab'}              # only concrete carves the terrain
         r.update(kw)
         return r
 
@@ -143,6 +157,7 @@ def main():
                    round(walls_l + 0.05, 2), round(walls_w + 0.05, 2),
                    cabin['base'] - 0.35, 0.35, 0.35, 0.0,
                    type='slab', flat=True, overhang=0.0, onParcel=False,
+                   role='slab', name='Slab',
                    variant=cabin['variant'], variantLabel=cabin['variantLabel'])
 
     def gable_cabin(id_, variant, label, L, W, pitch, wall_h, ov, setback=0.0):
@@ -158,14 +173,24 @@ def main():
 
     def fit_deck(cabin, W, setback=0.0):
         """Deck/storage auto-fit: same width as the slab, connected to the
-        sea wall, deck surface GROUND_STEP below slab top, STORAGE_H concrete
-        room below."""
+        sea wall, deck surface GROUND_STEP below slab top, concrete room below
+        with STORAGE_H clear under a BUNKER_ROOF roof slab (owner 2026-12-03:
+        1.90 m clear, so the floor drops to terrace - 0.25 - 1.90). The
+        record spans floor top to terrace; roofT tells js/groundwork.js the
+        roof thickness. Sides [w+, w-, d+, d-] = [cabin, sea, ...]: the rock
+        is cut flush with the back and side walls (flush; the working space
+        there is blasted and backfilled to the finished ground) and level at
+        the floor in front of the door (cutExt)."""
         wall_face = u_sea + setback
         elev = round(cabin['base'] - GROUND_STEP, 2)
         eD, nD = to_en(wall_face - DECK_D / 2, v_deck)
         return rec(f'{cabin["id"]}:deck', eD, nD, DECK_D, round(W + 0.05, 2),
-                   elev - STORAGE_H, STORAGE_H, STORAGE_H, 0.0,
+                   elev - STORAGE_H - BUNKER_ROOF, STORAGE_H + BUNKER_ROOF,
+                   STORAGE_H + BUNKER_ROOF, 0.0,
                    type='slab', flat=True, overhang=0.0,
+                   role='bunker', name='Bunker (room under the terrace)', roofT=BUNKER_ROOF,
+                   cutExt=[0.0, BUNKER_LEVEL, 0.0, 0.0], flush=[1, 0, 1, 1],
+                   levelName='Level area at the bunker door',
                    variant=cabin['variant'], variantLabel=cabin['variantLabel'])
 
     def side_annex(cabin, L, W, spec, ov):
@@ -177,9 +202,16 @@ def main():
         u_c = u_sea + L - bl / 2
         v_c = v_deck - (W / 2 + bd / 2)
         eA, nA = to_en(u_c, v_c)
-        return rec(f'{cabin["id"]}:bod', eA, nA, round(bl, 2), round(bd, 2),
-                   cabin['base'], bh, bh, 0.0, flat=True, overhang=ov,
-                   variant=cabin['variant'], variantLabel=cabin['variantLabel'])
+        bod = rec(f'{cabin["id"]}:bod', eA, nA, round(bl, 2), round(bd, 2),
+                  cabin['base'], bh, bh, 0.0, flat=True, overhang=ov,
+                  variant=cabin['variant'], variantLabel=cabin['variantLabel'])
+        # the bod stands on its own uninsulated slab at the main slab level
+        bslab = rec(f'{cabin["id"]}:bod:slab', eA, nA, round(bl, 2), round(bd + 0.05, 2),
+                    cabin['base'] - 0.35, 0.35, 0.35, 0.0,
+                    type='slab', flat=True, overhang=0.0, onParcel=False,
+                    role='cold', name='Bod slab',
+                    variant=cabin['variant'], variantLabel=cabin['variantLabel'])
+        return [bod, bslab]
 
     def mono_cabin(id_, variant, label, depth, width, pitch, high_wall, ov):
         """Pulttak: high wall (window side) toward the sea, roof sloping
@@ -230,11 +262,13 @@ def main():
                     round(front_d + 0.05, 2), round(W + 0.05, 2),
                     lo - 0.35, 0.35, 0.35, 0.0,
                     type='slab', flat=True, overhang=0.0, onParcel=False,
+                    role='slab', name='Slab, living level',
                     variant=cabin['variant'], variantLabel=cabin['variantLabel'])
         back = rec(f'{cabin["id"]}:slab2', e2, n2,
                    round(depth - front_d + 0.05, 2), round(W + 0.05, 2),
                    lo, step, step, 0.0,
                    type='slab', flat=True, overhang=0.0, onParcel=False,
+                   role='slab', name=f'Slab, upper level (+{step:.2f})',
                    variant=cabin['variant'], variantLabel=cabin['variantLabel'])
         return [front, back]
 
@@ -271,6 +305,7 @@ def main():
         sl = rec(f'newbuild:{key}:slab', eS, nS, round(DEP + 0.05, 2),
                  round(W + 0.05, 2), base - 0.35, 0.35, 0.35, 0.0,
                  type='slab', flat=True, overhang=0.0, onParcel=False,
+                 role='slab', name='Slab',
                  variant=key, variantLabel=label)
         return [lean, tall, sl, fit_deck(lean, W)]
 
@@ -298,6 +333,7 @@ def main():
         sl = rec(f'newbuild:{key}:slab', eS, nS, round(DEP + 0.05, 2),
                  round(W + 0.05, 2), base - 0.35, 0.35, 0.35, 0.0,
                  type='slab', flat=True, overhang=0.0, onParcel=False,
+                 role='slab', name='Slab',
                  variant=key, variantLabel=label)
         return [ground, upper, sl, fit_deck(ground, W)]
 
@@ -338,8 +374,17 @@ def main():
             L, W = d['walls_l'], d['walls_w']
         out += [cabin, slab(cabin, L, W), fit_deck(cabin, W)]
         if d.get('bod'):
-            out.append(side_annex(cabin, L, W, d['bod'], d['overhang']))
+            out += side_annex(cabin, L, W, d['bod'], d['overhang'])
         print(f"  {d['label']}: walls {L}x{W}, high point abs {base + cabin['ridge']:.2f}")
+
+    # a slab that meets the bunker's back wall ends flush there too, so its
+    # pit doesn't run on along the bunker's sides
+    for bk in [r for r in out if r.get('role') == 'bunker']:
+        bu = to_uv(bk['cE'], bk['cN'])[0] + bk['w'] / 2
+        for r in out:
+            if (r.get('role') == 'slab' and r.get('variant') == bk['variant']
+                    and abs(to_uv(r['cE'], r['cN'])[0] - r['w'] / 2 - bu) < 0.1):
+                r['flush'] = [0, 1, 0, 0]
 
     def openings(key, items):
         """Window/door records standing 5 cm proud of a wall face.
@@ -443,10 +488,11 @@ def main():
     out.append(rec('newbuild:uterom:slab', ue, un, round(uw + 0.05, 2),
                    round(ud + 0.05, 2), ubase - 0.35, 0.35, 0.35, 0.0,
                    type='slab', flat=True, overhang=0.0, onParcel=False,
+                   role='cold', name='Uterom slab (shared by all designs)',
                    angleDeg=uang, variant=None, variantLabel=None))
     out.append(rec('newbuild:uterom', ue, un, uw, ud, ubase, 2.40, 2.40, 0.0,
                    flat=True, overhang=0.3, open=True, angleDeg=uang,
-                   variant=None, variantLabel='Uterom · roofed ~30 m²'))
+                   variant=None, variantLabel=f'Uterom · roofed {uw * ud:.0f} m²'))
     print(f"  Uterom: {uw}x{ud}={uw*ud:.0f} m2 roofed, floor {ubase:.2f}, "
           f"E{ue} N{un} ang {uang:.0f} (west of cabin, cut into the mound)")
 
@@ -599,7 +645,7 @@ def write_floorplan():
     svg.append(f'<text x="{px(MX0)+14}" y="{h_px-20}" font-size="11" fill="#666">'
                f'walls {WALLS_L:.2f} × {WALLS_W:.1f} m · BRA 74 m² + hems ~38 m² · '
                f'{PITCH:.0f}° roof, ridge 5.0 / gesims 2.8 · window wall to the sea · '
-               f'storage/tech ~19 m², h {STORAGE_H} m below deck · variants A–E in the 3D viewer · '
+               f'storage/tech ~19 m², h {STORAGE_H} m below deck · {len(DESIGNS)} designs in the 3D viewer · '
                f'layout indicative, final plan per manufacturer · scale 1:100 @ {S}px/m</text>')
     svg.append('</svg>')
 

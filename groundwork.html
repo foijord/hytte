@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kalsneset 27 — groundwork</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #191919; --ink2: #666666; --rule: #d9dde2; --soft: #f4f6f8; --accent: #1757ac;
+    --warn: #8a4b00; --warnbg: #fff4e5;
+  }
+  body { margin: 0; background: #fff; color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
+  main { max-width: 940px; margin: 0 auto; padding: 24px 22px 60px; }
+  a { color: var(--accent); }
+  h1 { font-size: 1.45em; margin: 0 0 2px; line-height: 1.25; }
+  h2 { font-size: 1.08em; margin: 26px 0 8px; padding-bottom: 3px; border-bottom: 1px solid var(--rule); }
+  .sub { color: var(--ink2); margin: 0; }
+  nav { font-size: 13px; margin-bottom: 14px; }
+  nav a { margin-right: 14px; }
+  table { border-collapse: collapse; width: 100%; margin: 4px 0; }
+  th, td { border-bottom: 1px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
+  th { color: var(--ink2); font-weight: 600; font-size: 12.5px; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  td.n { white-space: nowrap; }
+  tr.tot td { font-weight: 700; border-top: 1.5px solid var(--ink); border-bottom: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0 4px; }
+  .tile { background: var(--soft); border-radius: 6px; padding: 10px 12px; }
+  .tile .v { font-size: 1.55em; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tile .k { color: var(--ink2); font-size: 12.5px; }
+  .note { background: var(--warnbg); color: var(--warn); border-radius: 6px; padding: 8px 12px; margin: 10px 0; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .muted { color: var(--ink2); }
+  .plan { border: 1px solid var(--rule); border-radius: 6px; padding: 6px; }
+  .tablewrap { overflow-x: auto; }
+  .plan svg { display: block; width: 100%; height: auto; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--ink2); margin: 6px 4px 0; align-items: center; }
+  .sw { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+  .sw.line { height: 0; border-top: 2px dashed #555; border-radius: 0; vertical-align: 4px; }
+  .sw.conc { border: 2px solid #191919; box-sizing: border-box; }
+  .sw.none { border: 1px solid #b8c0c8; box-sizing: border-box; }
+  .sw.ws { border: 1.5px dashed #191919; box-sizing: border-box; }
+  .sw.lvl { border: 1px solid #191919; box-sizing: border-box; }
+  ul { padding-left: 20px; margin: 6px 0; }
+  li { margin: 3px 0; }
+  @media (max-width: 720px) { .tiles { grid-template-columns: 1fr 1fr; } .two { grid-template-columns: 1fr; } }
+  @media print {
+    @page { margin: 12mm; }
+    body { font-size: 11.5px; }
+    main { padding: 0; max-width: none; }
+    nav, .noprint { display: none; }
+    h2 { break-after: avoid; }
+    table, .plan, .note { break-inside: avoid; }
+    .tablewrap { overflow: visible; }
+    th, td { padding: 3px 5px; }
+  }
+</style>
+</head>
+<body>
+<main id="sheet">loading the terrain model…</main>
+<script type="module">
+import {
+  ASSUMPTIONS, ASSUMPTION_TEXT, REPLACED_IDS, computeGroundwork, corners, designRecords, makeGround, roleOf,
+} from './js/groundwork.js?v=30';
+
+const DEPTH_CLASSES = [            // cut depth, m -> blue ramp (validated, ordinal on white)
+  [0.5, '#84b9f3', '< 0.5 m'], [1, '#338ced', '0.5–1 m'], [2, '#2370cd', '1–2 m'],
+  [3, '#1757ac', '2–3 m'], [Infinity, '#0e3d7e', '≥ 3 m'],
+];
+const VIEW_3D = 'cam=6,13,-24&tgt=-4,3,3';   // from the sea, framing the slab and bunker
+
+const el = document.getElementById('sheet');
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const fmt = (x, dp = 0) => x.toLocaleString('en-GB', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+const lvl = y => `${y >= 0 ? '+' : '−'}${Math.abs(y).toFixed(2)}`;
+const short = name => name.replace(/\s*\(.*\)$/, '');
+
+async function load() {
+  const bust = `?t=${Date.now()}`;
+  const json = async (u, opt) => {
+    const r = await fetch(u);
+    if (!r.ok) { if (opt) return null; throw new Error(`${u}: ${r.status}`); }
+    return r.json();
+  };
+  const meta = await json('web/meta.json');
+  const [buf, site, nb, edited, base, parcel] = await Promise.all([
+    fetch('web/heights.bin').then(r => r.arrayBuffer()),
+    meta.site ? fetch('web/heights_site.bin').then(r => (r.ok ? r.arrayBuffer() : null)) : null,
+    json(`web/newbuild.json${bust}`),
+    json(`web/buildings_edited.json${bust}`, true),
+    json(`web/buildings.json${bust}`),
+    json('data/property_437_109.geojson'),
+  ]);
+  // same merge as the viewer: saved edits win, new-build records fill in
+  const list = [...(edited ?? base)];
+  const have = new Set(list.map(b => String(b.id)));
+  for (const b of nb) if (!have.has(String(b.id))) list.push(b);
+  const designs = [];
+  for (const r of nb) {
+    if (r.variant && r.type === 'cabin' && !designs.some(d => d.key === r.variant)) {
+      designs.push({ key: r.variant, label: r.variantLabel ?? r.variant });
+    }
+  }
+  return {
+    list, designs, parcel,
+    ground: makeGround(meta, new Float32Array(buf), site && new Float32Array(site)),
+    old: list.filter(r => REPLACED_IDS.has(String(r.id))),
+    edited: Boolean(edited),
+  };
+}
+
+function compute(data, key) {
+  return computeGroundwork(designRecords(data.list, key), data.ground, data.old);
+}
+
+// numbered setting-out points: every element corner once (a level area
+// shares two corners with the wall it starts from)
+function setOutPoints(gw) {
+  const pts = [];
+  for (const e of gw.elements) {
+    e.corners.forEach(([pe, pn], i) => {
+      if (pts.some(p => Math.hypot(p.e - pe, p.n - pn) < 0.01)) return;
+      pts.push({ k: pts.length + 1, e: pe, n: pn, el: e, first: !pts.some(p => p.el === e),
+                 top: e.role === 'bunker' ? e.terrace : e.top });
+    });
+  }
+  return pts;
+}
+
+// ------------------------------------------------------------ plan drawing
+function plan(data, key, gw) {
+  const ws = ASSUMPTIONS.workingSpace;
+  const pts = gw.elements.flatMap(e => e.blastCorners);
+  const M = 3.0;
+  const e0 = Math.min(...pts.map(p => p[0])) - ws - M, e1 = Math.max(...pts.map(p => p[0])) + ws + M;
+  const n0 = Math.min(...pts.map(p => p[1])) - ws - M, n1 = Math.max(...pts.map(p => p[1])) + ws + M;
+  const W = 900, S = W / (e1 - e0), H = Math.round((n1 - n0) * S);
+  const X = e => ((e - e0) * S).toFixed(1), Y = n => ((n1 - n) * S).toFixed(1);
+  const poly = cs => cs.map(([e, n]) => `${X(e)},${Y(n)}`).join(' ');
+  const out = [`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif" role="img" aria-label="Plan of the groundwork with cut depths">`];
+  out.push(`<rect width="${W}" height="${H}" fill="#ffffff"/>`);
+  // clip the depth cells to the blasted area (working-space line)
+  out.push('<defs><clipPath id="blast">' +
+    gw.elements.map(e => `<polygon points="${poly(e.blastCorners)}"/>`).join('') + '</clipPath></defs>');
+  // buildings that stay (annex, naust, neighbours), light context
+  for (const b of data.list) {
+    if (REPLACED_IDS.has(String(b.id)) || String(b.id).startsWith('newbuild:') || b.type === 'pad') continue;
+    if (b.cE < e0 - 10 || b.cE > e1 + 10 || b.cN < n0 - 10 || b.cN > n1 + 10) continue;
+    out.push(`<polygon points="${poly(corners(b))}" fill="#eceff2" stroke="#b8c0c8"/>`);
+  }
+  // cut depth cells
+  out.push('<g clip-path="url(#blast)">');
+  for (const c of gw.cells) {
+    if (c.depth < 0.02) continue;
+    const cls = DEPTH_CLASSES.find(([lim]) => c.depth < lim);
+    const x = X(c.e - 0.25), y = Y(c.n + 0.25);
+    out.push(`<rect x="${x}" y="${y}" width="${(0.5 * S).toFixed(1)}" height="${(0.5 * S).toFixed(1)}" ` +
+      `fill="${cls[1]}" stroke="#fff" stroke-width="0.6"><title>rock cut ${c.depth.toFixed(2)} m</title></rect>`);
+  }
+  out.push('</g>');
+  // parcel boundary
+  for (const f of data.parcel.features) {
+    for (const ring of f.geometry.coordinates) {
+      out.push(`<polyline points="${poly(ring)}" fill="none" stroke="#c99a00" stroke-width="2"/>`);
+    }
+  }
+  // working-space line, level areas and concrete outlines
+  for (const e of gw.elements) {
+    if (e.ws > 0) out.push(`<polygon points="${poly(e.blastCorners)}" fill="none" stroke="#191919" stroke-width="1" stroke-dasharray="5 4"/>`);
+  }
+  for (const e of gw.elements) {
+    out.push(`<polygon points="${poly(e.corners)}" fill="none" stroke="#191919" stroke-width="${e.role === 'level' ? 1 : 2}"/>`);
+  }
+  // the cabin's walls, for orientation
+  for (const r of data.list) {
+    if (!String(r.id).startsWith('newbuild:') || r.type !== 'cabin' || r.open || r.variant !== key) continue;
+    const ov = r.flat ? 0 : (r.overhang ?? 0);
+    out.push(`<polygon points="${poly(corners({ ...r, w: r.w - 2 * ov, d: r.d - 2 * ov }))}" fill="none" stroke="#555" stroke-width="1.2" stroke-dasharray="2 3"/>`);
+  }
+  // element names and corner numbers
+  gw.elements.forEach(e => {
+    const cE = e.corners.reduce((s, p) => s + p[0], 0) / 4, cN = e.corners.reduce((s, p) => s + p[1], 0) / 4;
+    const level = e.role === 'bunker' ? `floor ${lvl(e.floor)}`
+      : e.role === 'level' ? `level ${lvl(e.top)}` : `top ${lvl(e.top)}`;
+    out.push(`<text x="${X(cE)}" y="${Y(cN)}" text-anchor="middle" font-size="13" font-weight="700" fill="#191919" ` +
+      `stroke="#fff" stroke-width="3" paint-order="stroke">${esc(short(e.name))}</text>`);
+    out.push(`<text x="${X(cE)}" y="${(+Y(cN) + 15).toFixed(1)}" text-anchor="middle" font-size="12" fill="#191919" ` +
+      `stroke="#fff" stroke-width="3" paint-order="stroke">${level}</text>`);
+    for (const { k, e: pe, n: pn } of setOutPoints(gw).filter(p => p.el === e)) {
+      const dx = pe - cE, dn = pn - cN, L = Math.hypot(dx, dn) || 1;
+      const le = pe + dx / L * 0.75, ln = pn + dn / L * 0.75;
+      out.push(`<circle cx="${X(pe)}" cy="${Y(pn)}" r="2.6" fill="#191919"/>`);
+      out.push(`<text x="${X(le)}" y="${(+Y(ln) + 4).toFixed(1)}" text-anchor="middle" font-size="11" fill="#191919" ` +
+        `stroke="#fff" stroke-width="3" paint-order="stroke">${k}</text>`);
+    }
+  });
+  // north arrow and 5 m scale bar
+  const bx = 18, by = H - 18;
+  out.push(`<line x1="${bx}" y1="${by}" x2="${(bx + 5 * S).toFixed(1)}" y2="${by}" stroke="#191919" stroke-width="2"/>`);
+  for (const t of [0, 5]) out.push(`<line x1="${(bx + t * S).toFixed(1)}" y1="${by - 5}" x2="${(bx + t * S).toFixed(1)}" y2="${by + 1}" stroke="#191919" stroke-width="2"/>`);
+  out.push(`<text x="${(bx + 2.5 * S).toFixed(1)}" y="${by - 7}" text-anchor="middle" font-size="12" fill="#191919">5 m</text>`);
+  out.push(`<path d="M ${W - 26} ${by} L ${W - 18} ${by - 34} L ${W - 10} ${by} L ${W - 18} ${by - 8} Z" fill="#191919"/>` +
+    `<text x="${W - 18}" y="${by - 40}" text-anchor="middle" font-size="13" font-weight="700" fill="#191919">N</text>`);
+  out.push('</svg>');
+  const legend = DEPTH_CLASSES.map(([, c, t]) => `<span><span class="sw" style="background:${c}"></span>${t}</span>`).join('') +
+    `<span><span class="sw none"></span>no rock cut</span>` +
+    `<span><span class="sw conc"></span>concrete edge</span>` +
+    `<span><span class="sw ws"></span>blasting line (${ws} m working space)</span>` +
+    (gw.elements.some(e => e.role === 'level') ? `<span><span class="sw lvl"></span>level area (crushed stone)</span>` : '') +
+    `<span><span class="sw line" style="border-top-style:dotted"></span>cabin walls</span>` +
+    `<span><span class="sw line" style="border-top:2px solid #c99a00"></span>property line</span>`;
+  return `<div class="plan">${out.join('')}<div class="legend"><b style="color:#191919">Rock cut depth</b>${legend}</div></div>`;
+}
+
+// ------------------------------------------------------------ one design
+function sheet(data, design) {
+  const gw = compute(data, design.key);
+  const T = gw.total, A = gw.assumptions;
+  const slab = gw.elements.find(e => e.role === 'slab');
+  const bunker = gw.elements.find(e => e.role === 'bunker');
+  const link3d = `index.html?new=${encodeURIComponent(design.key)}&stage=ground&ghost=1&${VIEW_3D}`;
+  const today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+
+  const elementRows = gw.elements.map(e => `<tr>
+    <td>${esc(e.name)}</td>
+    <td class="n">${e.w.toFixed(2)} × ${e.d.toFixed(2)}</td>
+    <td class="n">${fmt(e.area, 1)}</td>
+    <td class="n">${e.role === 'bunker' ? `floor ${lvl(e.floor)}<br>terrace ${lvl(e.terrace)}` : lvl(e.top)}</td>
+    <td class="n">${lvl(e.formation)}</td>
+    <td class="n">${e.maxDepth.toFixed(1)}</td>
+    <td class="n">${fmt(e.cut, 1)}</td>
+    <td class="n">${fmt(e.cutUnmeasured, 1)}</td></tr>`).join('');
+
+  const pointRows = setOutPoints(gw).map(p => `<tr>
+    <td class="n">${p.k}</td><td>${p.first ? esc(short(p.el.name)) : ''}</td>
+    <td class="n">${p.e.toFixed(2)}</td><td class="n">${p.n.toFixed(2)}</td>
+    <td class="n">${lvl(p.top)}</td></tr>`).join('');
+
+  const conc = role => gw.elements.filter(e => e.role === role).reduce((s, e) => s + e.concrete, 0);
+  const assumptionRows = ASSUMPTION_TEXT.map(([key, text, unit]) =>
+    `<tr><td>${text}</td><td class="n">${A[key]} ${unit}</td></tr>`).join('');
+
+  return `
+  <nav><a href="${link3d}">3D view of this stage ↗</a><a href="groundwork.html">all designs</a><a href="index.html">3D model</a><a href="docs.html?doc=plan">build plan</a></nav>
+  <h1>Groundwork — ${esc(design.label)}</h1>
+  <p class="sub">Kalsneset 27, 4641 Søgne · gnr/bnr 437/109, Kristiansand · the site with blasting done and the
+  concrete cast, ready for the cabin. Today's cabin, deck and outdoor wing are demolished; the annex and naust stay.</p>
+  <p class="sub">Estimate from the Kartverket terrain model (LiDAR 2020, 0.25 m), not a survey · computed ${today}${data.edited ? ' · includes saved edits from the 3D model' : ''}.</p>
+
+  <div class="tiles">
+    <div class="tile"><div class="v">${lvl(slab?.top ?? NaN)}</div><div class="k">slab top, NN2000</div></div>
+    <div class="tile"><div class="v">${fmt(T.cut)} m³</div><div class="k">rock out (solid) · ~${T.loads} truck loads</div></div>
+    <div class="tile"><div class="v">~${fmt(T.concrete)} m³</div><div class="k">concrete</div></div>
+    <div class="tile"><div class="v">${T.maxDepth.toFixed(1)} m</div><div class="k">deepest rock cut</div></div>
+  </div>
+
+  <h2>Plan</h2>
+  ${plan(data, design.key, gw)}
+  <p class="muted">North up. Coordinates EUREF89 UTM zone 33 (EPSG:25833), heights NN2000. Numbers are the setting-out points below.
+  Hover a cell for its cut depth.</p>
+
+  <h2>Elements and levels</h2>
+  <div class="tablewrap"><table>
+    <tr><th>Element</th><th class="n">Outer size, m</th><th class="n">Area, m²</th><th class="n">Level</th>
+      <th class="n">Blasting level</th><th class="n">Deepest cut, m</th><th class="n">Rock out, m³</th><th class="n">of which estimated*</th></tr>
+    ${elementRows}
+    <tr class="tot"><td>Total</td><td></td><td class="n">${fmt(gw.elements.reduce((s, e) => s + e.area, 0), 1)}</td><td></td><td></td>
+      <td class="n">${T.maxDepth.toFixed(1)}</td><td class="n">${fmt(T.cut, 1)}</td><td class="n">${fmt(T.cutUnmeasured, 1)}</td></tr>
+  </table></div>
+  <p class="muted">* Under today's cabin, outdoor wing and deck the LiDAR saw no ground, so the rock surface there is interpolated from
+  around them. The cabin stands on posts with open space under it: measuring floor-to-rock at a few points before tender turns this into a measured figure.</p>
+  ${bunker ? (bunker.headroom < 1.895
+    ? `<div class="note"><b>Bunker headroom.</b> Floor ${lvl(bunker.floor)} to terrace ${lvl(bunker.terrace)} is
+      ${(bunker.terrace - bunker.floor).toFixed(2)} m; with a ${bunker.roofT} m roof slab the clear headroom is only
+      <b>${bunker.headroom.toFixed(2)} m</b>. 1.90 m clear needs the floor at ${lvl(bunker.terrace - bunker.roofT - 1.9)}.</div>`
+    : `<p><b>Bunker:</b> ${bunker.headroom.toFixed(2)} m clear headroom — floor ${lvl(bunker.floor)}, underside of the
+      ${bunker.roofT} m roof slab ${lvl(bunker.terrace - bunker.roofT)}, terrace ${lvl(bunker.terrace)}.</p>`) : ''}
+
+  <div class="two">
+    <div>
+      <h2>Out</h2>
+      <div class="tablewrap"><table>
+        <tr><td>Rock, solid</td><td class="n">${fmt(T.cut)} m³</td></tr>
+        <tr><td>Blasted (loose), ×${A.swell}</td><td class="n">${fmt(T.loose)} m³</td></tr>
+        <tr><td>Weight, ${A.rockDensity} t/m³</td><td class="n">${fmt(T.tonnes)} t</td></tr>
+        <tr><td>Truck loads at ${A.truckLoad} t</td><td class="n">~${T.loads}</td></tr>
+      </table></div>
+    </div>
+    <div>
+      <h2>In</h2>
+      <div class="tablewrap"><table>
+        <tr><td>Concrete, slabs and edge beams</td><td class="n">~${fmt(conc('slab') + conc('cold'), 1)} m³</td></tr>
+        ${bunker ? `<tr><td>Concrete, bunker (floor, walls, roof)</td><td class="n">~${fmt(conc('bunker'), 1)} m³</td></tr>` : ''}
+        <tr><td>EPS insulation under heated slabs</td><td class="n">${fmt(T.insulation, 1)} m³</td></tr>
+        <tr><td>Crushed stone, levelling layer</td><td class="n">${fmt(T.levelling, 1)} m³</td></tr>
+        ${T.fill >= 0.5 ? `<tr><td>Crushed stone fill, where the rock lies below the blasting level</td><td class="n">${fmt(T.fill, 1)} m³</td></tr>` : ''}
+        <tr><td>Drainage stone in the working space</td><td class="n">${fmt(T.backfill, 1)} m³</td></tr>
+      </table></div>
+    </div>
+  </div>
+
+  <h2>Setting-out points</h2>
+  <div class="tablewrap"><table>
+    <tr><th class="n">Point</th><th>Element</th><th class="n">E (UTM33)</th><th class="n">N (UTM33)</th><th class="n">Top, NN2000</th></tr>
+    ${pointRows}
+  </table></div>
+  <p class="muted">Outer corners of the concrete and of the level areas, from the model; to be checked against the supplier's foundation plan.
+  Top: of the concrete (bunker: its terrace), or the finished level of a level area.</p>
+
+  <h2>Assumptions</h2>
+  <div class="tablewrap"><table>${assumptionRows}</table></div>
+  <ul class="muted">
+    <li>Rock throughout, no soil layer. Each element is blasted flat to its blasting level (concrete top minus the build-up below it)
+      out to the working-space line, with vertical rock faces; where elements overlap, the deeper level applies. Overbreak is not included.</li>
+    <li>A level area (in front of the bunker door) is blasted to its finished level minus the crushed-stone layer, with no working space of its own.
+      Where the 3D view shows rock cut flush with a wall (the bunker's back and sides), the working space is still counted here:
+      it is blasted for formwork, membrane and drainage, then backfilled to the finished ground.</li>
+    <li>Concrete is approximate: slabs plus a perimeter edge beam down to rock; bunker floor, four walls and roof. Steps, openings and reinforcement are not detailed.</li>
+    <li>Demolition of today's cabin, deck and outdoor wing is a separate item, as is the removal of their posts and foundations.</li>
+    <li>Terrain © Kartverket (CC BY 4.0). The model and these numbers update together: <a href="${link3d}">open the 3D view</a>.</li>
+  </ul>`;
+}
+
+// ------------------------------------------------------------ all designs
+function overview(data) {
+  const rows = data.designs.map(d => {
+    const gw = compute(data, d.key);
+    const T = gw.total;
+    const slabs = gw.elements.filter(e => e.role === 'slab');
+    return `<tr>
+      <td><a href="groundwork.html?design=${encodeURIComponent(d.key)}">${esc(d.label)}</a></td>
+      <td class="n">${slabs.map(x => `${x.w.toFixed(2)} × ${x.d.toFixed(2)}`).join('<br>+ ')}</td>
+      <td class="n">${fmt(T.cut)}</td>
+      <td class="n">${fmt(T.cutUnmeasured / T.cut * 100)} %</td>
+      <td class="n">${fmt(T.loose)}</td>
+      <td class="n">~${T.loads}</td>
+      <td class="n">~${fmt(T.concrete)}</td>
+      <td class="n">${T.maxDepth.toFixed(1)}</td>
+      <td class="n"><a href="index.html?new=${encodeURIComponent(d.key)}&stage=ground&ghost=1&${VIEW_3D}">3D ↗</a></td></tr>`;
+  }).join('');
+  const sharedIds = new Set(data.list.filter(r => r.type === 'slab' && r.variant == null &&
+    String(r.id).startsWith('newbuild:')).map(r => String(r.id)));
+  const shared = compute(data, data.designs[0].key).elements.filter(e => sharedIds.has(e.id));
+  const sharedTxt = shared.map(e => `${esc(short(e.name))} (${fmt(e.cut)} m³)`).join(', ');
+  return `
+  <nav><a href="index.html">3D model</a><a href="docs.html?doc=plan">build plan</a></nav>
+  <h1>Groundwork — all designs</h1>
+  <p class="sub">Kalsneset 27 · gnr/bnr 437/109 · rock blasted and concrete cast for each design's slab and bunker, ready for the cabin.
+  Estimate from the Kartverket terrain model (LiDAR 2020), not a survey.</p>
+  <div class="tablewrap"><table>
+    <tr><th>Design</th><th class="n">Slab, m</th><th class="n">Rock out, m³ solid</th><th class="n">estimated*</th>
+      <th class="n">Blasted, m³ loose</th><th class="n">Truck loads</th><th class="n">Concrete, m³</th><th class="n">Deepest cut, m</th><th></th></tr>
+    ${rows}
+  </table></div>
+  <p class="muted">Every total includes the shared ${sharedTxt}.
+  * Share of the rock under today's cabin and deck, where the LiDAR saw no ground. Open a design for its plan, levels,
+  setting-out points and assumptions.</p>`;
+}
+
+try {
+  const data = await load();
+  const key = new URLSearchParams(location.search).get('design');
+  const design = data.designs.find(d => d.key === key);
+  if (design) {
+    document.title = `Kalsneset 27 — groundwork — ${design.label}`;
+    el.innerHTML = sheet(data, design);
+  } else {
+    el.innerHTML = overview(data);
+  }
+} catch (err) {
+  el.textContent = `could not build the sheet: ${err.message}`;
+  throw err;
+}
+</script>
+</body>
+</html>

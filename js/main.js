@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import {
+  ASSUMPTIONS, REPLACED_IDS, computeGroundwork, designRecords, makeGround,
+} from './groundwork.js?v=30';
+import {
+  buildGrid, buildTerrainGeometry, cellOf, createTerrainMaterial, gridHeight, gridIndices, gridNormals,
+  loadBarePatch, spacingAt,
+} from './terrain.js?v=29';
+import { createSky, daylight } from './sky.js?v=29';
 
 // Scene axes: x = east, y = up (meters, NN2000), z = south.
 // Origin = address point (E 71428.47, N 6458099.03), see data/README.md.
@@ -16,11 +24,14 @@ const selInfo = document.getElementById('selinfo');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.NeutralToneMapping;   // keeps the photo's colours, softens highlights
 document.getElementById('app').appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0b1420);
-scene.fog = new THREE.Fog(0x0b1420, 800, 2500);
+// haze toward the horizon colour, so the far sea melts into the sky
+scene.fog = new THREE.Fog(0xc4d8ea, 300, 4500);
+const sky = createSky();
+scene.add(sky.mesh);
 
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.5, 5000);
 camera.position.set(16, 13, -62);   // from the sea, north-east of the cabin
@@ -35,7 +46,8 @@ const q = new URLSearchParams(location.search);
 if (q.has('cam')) camera.position.fromArray(q.get('cam').split(',').map(Number));
 if (q.has('tgt')) controls.target.fromArray(q.get('tgt').split(',').map(Number));
 
-scene.add(new THREE.HemisphereLight(0xbfd7ff, 0x5c4f3d, 0.9));
+const hemi = new THREE.HemisphereLight(0xbfd7ff, 0x5c4f3d, 0.9);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff1da, 1.8);
 sun.position.set(-150, 260, 180);
 scene.add(sun);
@@ -51,12 +63,26 @@ sun.shadow.normalBias = 1.2;
 sun.shadow.radius = 2;
 
 // ------------------------------------------------ sun simulation (58.056N)
-// solar-time position for the property; month is fractional (6.5 = mid-June)
+// solar-time position for the property; month is fractional, 1.0 = 1 Jan,
+// 6.5 = mid-June, 12.75 = 25 Dec
 const LAT = THREE.MathUtils.degToRad(58.056);
-const SOLAR_TO_CEST = 2 - 7.729 / 15;     // ~+1.5 h from solar to local summer time
+const LON = 7.729;
+
+const dayOfYear = month => Math.min(365, Math.max(1, Math.round((month - 1) * 30.44 + 1)));
+
+// local clock time for a solar time: longitude offset from the zone
+// meridian, the equation of time, and Norwegian DST (CEST from the last
+// Sunday of March to the last Sunday of October, ~day 88..298)
+function localClock(month, solarHour) {
+  const n = dayOfYear(month);
+  const B = 2 * Math.PI * (n - 81) / 364;
+  const eot = 9.87 * Math.sin(2 * B) - 7.53 * Math.cos(B) - 1.5 * Math.sin(B);   // minutes
+  const dst = n >= 88 && n <= 298;
+  return { hour: solarHour + (dst ? 2 : 1) - LON / 15 - eot / 60, zone: dst ? 'CEST' : 'CET' };
+}
 
 function sunDirection(month, hour) {
-  const n = Math.floor((month - 1) * 30.44 + 15);
+  const n = dayOfYear(month);
   const decl = THREE.MathUtils.degToRad(23.45) * Math.sin(2 * Math.PI * (284 + n) / 365);
   const H = THREE.MathUtils.degToRad((hour - 12) * 15);
   const el = Math.asin(Math.sin(LAT) * Math.sin(decl) + Math.cos(LAT) * Math.cos(decl) * Math.cos(H));
@@ -67,47 +93,73 @@ function sunDirection(month, hour) {
 
 let sunSimOn = true, sunMonth = 6.5, sunHour = 11.5;
 
+// sky, haze and light colours for a sun elevation (degrees); the sun's
+// light fades in over the first degrees above the horizon
+function applyDaylight(elDeg, dir) {
+  const p = daylight(elDeg);
+  sky.set(p, dir);
+  scene.fog.color.copy(p.horizon);
+  renderer.setClearColor(p.horizon);
+  hemi.color.copy(p.hemiSky);
+  hemi.groundColor.copy(p.hemiGround);
+  hemi.intensity = p.hemi;
+  sun.color.copy(p.sun);
+  sun.intensity = p.sunI;
+}
+
 function updateSun() {
-  if (!sunSimOn) {
+  if (!sunSimOn) {                      // fixed afternoon light, no shadows
     sun.position.set(-150, 260, 180);
-    sun.intensity = 1.8;
+    applyDaylight(40, sun.position);
     sun.castShadow = false;
   } else {
     const d = sunDirection(sunMonth, sunHour);
     sun.position.set(d.x * 400, Math.max(d.y, 0.02) * 400, d.z * 400);
-    sun.intensity = d.el > 0 ? 1.8 : 0.05;
+    applyDaylight(THREE.MathUtils.radToDeg(d.el), new THREE.Vector3(d.x, d.y, d.z));
     sun.castShadow = d.el > 0;
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const local = sunHour + SOLAR_TO_CEST;
-    const hm = h => `${Math.floor(h)}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`;
+    const date = new Date(Date.UTC(2026, 0, dayOfYear(sunMonth)));
+    const day = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    const local = localClock(sunMonth, sunHour);
+    const hm = h => {
+      const mins = Math.round((((h % 24) + 24) % 24) * 60);
+      return `${Math.floor(mins / 60) % 24}:${String(mins % 60).padStart(2, '0')}`;
+    };
     document.getElementById('sunlabel').textContent =
-      `${months[Math.min(11, Math.floor(sunMonth - 1))]} · ${hm(sunHour)} solar (≈${hm(local)} CEST)` +
+      `${day} · ${hm(sunHour)} solar (${hm(local.hour)} ${local.zone})` +
       (d.el > 0 ? ` · sun ${THREE.MathUtils.radToDeg(d.el).toFixed(0)}°` : ' · below horizon');
   }
 }
 
 let terrainMeta = null;
 let terrainMesh = null;
-let heightGrid = null;      // original heights, used for draping the parcel line
+let heightAt = null;        // (E, N) -> original terrain height (parcel line, pads)
 let terrainGeo = null;
+let terrainGrid = null;     // graded vertex grid, see js/terrain.js
+let terrainMat = null;
 let originalHeights = null;
+let carveSrc = null;        // per vertex: 0 untouched, 1 excavation/fill, 2 model fit
+let carveBox = null;        // [i0, i1, j0, j1] the last carve touched
 let excavateOn = true;
 let labelsOn = false;
-// new build: an on/off toggle plus a selected design from the list in
-// web/newbuild.json (records tagged with variant/variantLabel)
-let newBuildOn = true;
+let contoursOn = q.get('contours') === 'on';
+// stage of the site: 'today' (existing buildings), 'ground' (groundwork
+// done: today's cabin, deck and outdoor wing gone, only the selected
+// design's slabs and bunker cast) or 'cabin' (the design built). The design
+// comes from the list in web/newbuild.json (records tagged variant/variantLabel).
+let stage = 'cabin';
+let ghostOn = q.get('ghost') === '1';   // groundwork: show the cabin see-through
 let newVariant = null;       // chosen design key; defaults to the first found
 let variantList = [];        // [{key, label}] discovered from newbuild.json
-// records replaced by the new-build concept (web/newbuild.json):
-// main cabin, outdoor wing, the small attached storage (:3) and the deck
-const OLD_CABIN_IDS = new Set(['936839960:1', '936839960:2', '936839960:3', 'deck']);
+const STAGES = ['today', 'ground', 'cabin'];
+if (STAGES.includes(q.get('stage'))) stage = q.get('stage');
 const qNew = q.get('new');
-if (qNew === 'off') newBuildOn = false;
+if (qNew === 'off') stage = 'today';                        // links from before stages
 else if (qNew && qNew !== '1') newVariant = qNew.toUpperCase();
 if (q.get('labels') === 'on') {
   labelsOn = true;
   document.getElementById('labels').textContent = 'labels: on';
 }
+if (contoursOn) document.getElementById('contours').textContent = 'contours: on';
 if (q.get('cut') === 'off') {
   excavateOn = false;
   document.getElementById('excav').textContent = 'terrain cut: off';
@@ -126,62 +178,25 @@ if (qSun === 'off') {
 }
 updateSun();
 
-function heightAt(e, n) {
-  const m = terrainMeta;
-  const fx = Math.min(Math.max((e - m.e0) / m.res, 0), m.cols - 1.001);
-  const fz = Math.min(Math.max((m.n0 - n) / m.res, 0), m.rows - 1.001);
-  const j = Math.floor(fx), i = Math.floor(fz);
-  const dx = fx - j, dz = fz - i;
-  const g = heightGrid, w = m.cols;
-  return (g[i * w + j] * (1 - dx) + g[i * w + j + 1] * dx) * (1 - dz)
-       + (g[(i + 1) * w + j] * (1 - dx) + g[(i + 1) * w + j + 1] * dx) * dz;
-}
-
 async function buildTerrain() {
   const meta = await (await fetch('web/meta.json')).json();
-  const buf = await (await fetch('web/heights.bin')).arrayBuffer();
-  const heights = new Float32Array(buf);
+  const [buf, siteBuf] = await Promise.all([
+    fetch('web/heights.bin').then(r => r.arrayBuffer()),
+    meta.site ? fetch('web/heights_site.bin').then(r => (r.ok ? r.arrayBuffer() : null)) : null,
+  ]);
   terrainMeta = meta;
-  heightGrid = heights;
+  heightAt = makeGround(meta, new Float32Array(buf), siteBuf && new Float32Array(siteBuf));
+  if (!siteBuf) delete meta.site;       // mesh the 0.5 m grid only
 
-  const { cols, rows, res, e0, n0, originE, originN } = meta;
-  status.textContent = `building mesh ${cols}×${rows}…`;
+  terrainGrid = buildGrid(meta);
+  status.textContent = `building mesh ${terrainGrid.nx}×${terrainGrid.nz}…`;
   await new Promise(r => setTimeout(r));
-
-  const positions = new Float32Array(cols * rows * 3);
-  const uvs = new Float32Array(cols * rows * 2);
-  let p = 0, t = 0;
-  for (let i = 0; i < rows; i++) {
-    const n = n0 - i * res;
-    const z = originN - n;
-    const v = 1 - i / (rows - 1);
-    for (let j = 0; j < cols; j++) {
-      positions[p++] = (e0 + j * res) - originE;
-      positions[p++] = heights[i * cols + j];
-      positions[p++] = z;
-      uvs[t++] = j / (cols - 1);
-      uvs[t++] = v;
-    }
-  }
-
-  const indices = new Uint32Array((rows - 1) * (cols - 1) * 6);
-  let k = 0;
-  for (let i = 0; i < rows - 1; i++) {
-    for (let j = 0; j < cols - 1; j++) {
-      const a = i * cols + j, b = a + 1, c = a + cols, d = c + 1;
-      indices[k++] = a; indices[k++] = c; indices[k++] = b;
-      indices[k++] = b; indices[k++] = c; indices[k++] = d;
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols * rows * 3).fill(1), 3));
-  geo.setIndex(new THREE.BufferAttribute(indices, 1));
-  geo.computeVertexNormals();
+  const geo = buildTerrainGeometry(terrainGrid, heightAt);
   terrainGeo = geo;
-  originalHeights = heights.slice();
+  const pos = geo.attributes.position.array;
+  originalHeights = new Float32Array(pos.length / 3);
+  for (let k = 0; k < originalHeights.length; k++) originalHeights[k] = pos[k * 3 + 1];
+  carveSrc = new Uint8Array(originalHeights.length);
 
   let tex = null;
   for (let attempt = 0; attempt < 3 && !tex; attempt++) {
@@ -191,23 +206,27 @@ async function buildTerrain() {
       await new Promise(r => setTimeout(r, 400));
     }
   }
-  const mat = new THREE.MeshStandardMaterial({ roughness: 1.0, metalness: 0.0, vertexColors: true });
   if (tex) {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    mat.map = tex;
   } else {
-    mat.color.setHex(0x76705f);
     console.warn('orthophoto failed to load, rendering untextured');
   }
-  terrainMesh = new THREE.Mesh(geo, mat);
+  terrainMat = createTerrainMaterial(tex);
+  terrainMat.userData.uniforms.uContours.value = contoursOn ? 1 : 0;
+  try {
+    await loadBarePatch(terrainMat, meta);
+  } catch (err) {
+    console.warn('painted-out orthophoto patch failed to load', err);
+  }
+  terrainMesh = new THREE.Mesh(geo, terrainMat);
   terrainMesh.castShadow = true;
   terrainMesh.receiveShadow = true;
   scene.add(terrainMesh);
 }
 
 function addWater() {
-  const geo = new THREE.PlaneGeometry(3000, 3000);
+  const geo = new THREE.PlaneGeometry(12000, 12000);
   geo.rotateX(-Math.PI / 2);
   const mat = new THREE.MeshStandardMaterial({
     color: 0x18456b, roughness: 0.25, metalness: 0.0,
@@ -439,7 +458,40 @@ function rebuildBuilding(group) {
     return;                              // pads cast no shadows
   }
 
-  if (rec.open && !rec.flat) {
+  if (rec.open && rec.flat) {
+    // flat roof on posts (e.g. the uterom): w x d is the roof edge, posts are
+    // inset by the overhang, no walls
+    const ROOF_T = 0.2;
+    const postH = Math.max(rec.ridge - ROOF_T, 0.3);
+    const hw = Math.max(rec.w / 2 - rec.overhang, 0.2);
+    const hd = Math.max(rec.d / 2 - rec.overhang, 0.2);
+    const postMat = new THREE.MeshStandardMaterial({
+      color, roughness: 0.85, metalness: 0.0, emissive,
+    });
+    for (const [px, pz] of [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.15, postH, 0.15), postMat);
+      post.position.set(px, postH / 2, pz);
+      post.userData.part = true;
+      group.add(post);
+    }
+    const roofGeo = new THREE.BoxGeometry(rec.w, ROOF_T, rec.d);
+    roofGeo.translate(0, postH + ROOF_T / 2, 0);
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(color).multiplyScalar(0.72), roughness: 0.9, metalness: 0.0, emissive,
+    });
+    if (rec.roofTex) {
+      meterUV(roofGeo, 'wall');
+      roofMat.map = getTex(rec.roofTex);
+      roofMat.color.setHex(0xffffff);
+    }
+    const roof = new THREE.Mesh(roofGeo, roofMat);
+    roof.userData.part = true;
+    group.add(roof);
+    const roofEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(roofGeo), new THREE.LineBasicMaterial({ color: 0x1c2733 }));
+    roofEdges.userData.part = true;
+    group.add(roofEdges);
+  } else if (rec.open && !rec.flat) {
     // outdoor roofed wing: corner posts instead of walls
     const [W, D] = rec.ridgeAxis === 'd' ? [rec.d, rec.w] : [rec.w, rec.d];
     const ov = rec.overhang;
@@ -530,6 +582,15 @@ function rebuildBuilding(group) {
       child.receiveShadow = true;
     }
   }
+  if (group.userData.ghost) {          // groundwork stage: the cabin to come, see-through
+    for (const child of group.children) {
+      if (!child.userData.part) continue;
+      child.material.transparent = true;
+      child.material.opacity = child.isMesh ? 0.18 : 0.45;
+      child.material.depthWrite = false;
+      child.castShadow = child.receiveShadow = false;
+    }
+  }
 }
 
 function makeBuildingGroup(rec) {
@@ -575,53 +636,141 @@ async function addBuildings() {
   }
   if (newVariant) sel.value = newVariant;
   for (const b of list) makeBuildingGroup(normalizeRec(b));
-  applyNewBuild();
+  applyStage();
   return list.length;
 }
 
-// swap the existing cabin + deck for the selected new-build design (and back)
-function applyNewBuild() {
-  const showNew = newBuildOn && newVariant !== null;
+// show the site at the current stage: today's buildings, the groundwork
+// (concrete only, the cabin optionally as a ghost) or the selected design
+function applyStage() {
   for (const group of buildingsGroup.children) {
     const rec = group.userData.rec;
     const id = String(rec.id);
-    if (OLD_CABIN_IDS.has(id)) group.visible = !showNew;
+    let ghost = false;
+    if (REPLACED_IDS.has(id)) group.visible = stage === 'today';
     else if (id.startsWith('newbuild:')) {
-      group.visible = showNew && (rec.variant == null || rec.variant === newVariant);
+      const inDesign = newVariant !== null && (rec.variant == null || rec.variant === newVariant);
+      if (stage === 'today' || !inDesign) group.visible = false;
+      else if (stage === 'cabin' || rec.type === 'slab') group.visible = true;
+      else { group.visible = ghostOn; ghost = true; }
+    }
+    if (Boolean(group.userData.ghost) !== ghost) {
+      group.userData.ghost = ghost;
+      rebuildBuilding(group);
     }
   }
-  if (selected && !selected.visible) select(null);
-  document.getElementById('newb').textContent = `new build: ${showNew ? 'on' : 'off'}`;
-  // reflect the selection in the URL so the current view is linkable
+  if (selected && (!selected.visible || selected.userData.ghost)) select(null);
+  for (const b of document.querySelectorAll('#stagebtns button')) {
+    b.style.background = b.dataset.stage === stage ? '#3c6ea5' : '';
+  }
+  document.getElementById('gwpanel').style.display = stage === 'ground' ? '' : 'none';
+  if (terrainMat) terrainMat.userData.uniforms.uBare.value = stage === 'today' ? 0 : 1;
+  document.body.classList.toggle('ground', stage === 'ground');
+  // reflect the view in the URL so it can be linked
   const url = new URL(location);
-  url.searchParams.set('new', showNew ? newVariant : 'off');
+  url.searchParams.set('new', newVariant ?? 'off');
+  url.searchParams.set('stage', stage);
+  if (stage === 'ground' && ghostOn) url.searchParams.set('ghost', '1');
+  else url.searchParams.delete('ghost');
   history.replaceState(null, '', url);
+}
+
+// ------------------------------------------------------- groundwork panel
+// blasting and material quantities for the visible design's concrete, live
+// from the scene so moved or resized slabs update the numbers
+
+function liveRec(group) {
+  const m = terrainMeta, rec = group.userData.rec;
+  return {
+    ...rec,
+    cE: group.position.x + m.originE, cN: m.originN - group.position.z,
+    w: rec.w * group.scale.x, d: rec.d * group.scale.z,
+    base: group.position.y, ridge: rec.ridge * group.scale.y,
+    angleDeg: THREE.MathUtils.radToDeg(group.rotation.y),
+  };
+}
+
+const fmt = (x, dp = 0) => x.toLocaleString('en-GB', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+const lvl = y => `${y >= 0 ? '+' : '−'}${Math.abs(y).toFixed(2)}`;
+
+function updateGroundPanel() {
+  const panel = document.getElementById('gwpanel');
+  if (stage !== 'ground' || !terrainMeta) return;
+  const live = buildingsGroup.children.filter(g => g.visible && !g.userData.ghost);
+  const recs = designRecords(live.map(liveRec), newVariant);
+  const old = buildingsGroup.children
+    .filter(g => REPLACED_IDS.has(String(g.userData.rec.id))).map(liveRec);
+  const gw = computeGroundwork(recs, heightAt, old);
+  const label = variantList.find(v => v.key === newVariant)?.label ?? newVariant;
+  if (!gw) { panel.innerHTML = `<b>Groundwork</b> · ${label}<br>no concrete records`; return; }
+  const T = gw.total;
+  const rows = gw.elements.map(e => {
+    const level = e.role === 'bunker' ? `floor ${lvl(e.floor)}`
+      : e.role === 'level' ? `level ${lvl(e.top)}` : `top ${lvl(e.top)}`;
+    return `<tr><td>${e.name}</td><td class="nw">${e.w.toFixed(2)} × ${e.d.toFixed(2)}</td>` +
+      `<td class="nw">${level}</td><td class="n">${fmt(e.cut)} m³</td></tr>`;
+  }).join('');
+  const bunker = gw.elements.find(e => e.role === 'bunker');
+  panel.innerHTML =
+    `<div class="gwhead" title="collapse / expand"><b>Groundwork</b> · ${label}</div>` +
+    `<div class="gwsum">${fmt(T.cut)} m³ rock out · concrete ~${fmt(T.concrete)} m³</div>` +
+    `<table><tr><th></th><th>m</th><th>NN2000</th><th class="n">rock out</th></tr>${rows}` +
+    `<tr class="tot"><td>Total rock out (solid)</td><td></td><td></td><td class="n">${fmt(T.cut)} m³</td></tr></table>` +
+    `<div>≈ ${fmt(T.loose)} m³ blasted · ${fmt(T.tonnes)} t · ~${T.loads} truck loads · deepest cut ${T.maxDepth.toFixed(1)} m</div>` +
+    `<div class="warn">${fmt(T.cutUnmeasured)} m³ of it lies under today's cabin and deck, ` +
+    `where the LiDAR saw no ground: estimated, not measured.</div>` +
+    `<div>Back in: concrete ~${fmt(T.concrete)} m³ · EPS ${fmt(T.insulation)} m³ · ` +
+    `crushed stone ${fmt(T.levelling + T.fill)} m³ · drainage stone ${fmt(T.backfill)} m³</div>` +
+    (bunker ? `<div>Bunker clear headroom ${bunker.headroom.toFixed(2)} m (floor ${lvl(bunker.floor)}, ` +
+      `terrace ${lvl(bunker.terrace)}, ${bunker.roofT} m roof slab)</div>` : '') +
+    `<div class="gwfoot"><button id="ghost">ghost cabin: ${ghostOn ? 'on' : 'off'}</button> ` +
+    `<a href="groundwork.html?design=${encodeURIComponent(newVariant)}" target="_blank">spec sheet ↗</a> · ` +
+    `<a href="groundwork.html" target="_blank">all designs</a></div>`;
+  panel.querySelector('.gwhead').addEventListener('click', () => panel.classList.toggle('collapsed'));
+  document.getElementById('ghost').addEventListener('click', () => {
+    ghostOn = !ghostOn;
+    applyStage();
+    updateGroundPanel();
+    refreshAllLabels();
+  });
 }
 
 // -------------------------------------------------- terrain excavation
 
 // Carve the terrain down to each building's base inside its wall footprint,
 // with a smoothstep-graded falloff outward so the cut blends into the
-// slope instead of a vertical cliff. Carved vertices get a grey-brown
-// tint so the excavation extent is visible on the ortho.
+// slope instead of a vertical cliff. Two kinds of carving: excavation (the
+// new build's concrete, terraform pads) is real and is drawn as blasted rock
+// or fill; the rest only seats today's buildings on the terrain model (the
+// LiDAR ground under a roof is interpolated) and stays photo-textured.
 const EXC_FALLOFF = 1.5;    // m, graded transition beyond building cuts
 const SLAB_FALLOFF = 0.6;   // m, concrete slabs/rooms cut nearly vertical
 const PAD_FALLOFF = 6.0;    // m, wide smooth auto-leveling around terraform pads
+// flush sides (rec.flush, per side [w+, w-, d+, d-]): no working space and no
+// falloff outside the wall - the cut ramps up over this width inside the wall
+// line, hidden under the concrete, so the rock meets the wall
+const FLUSH_IN = 0.3;
 // existing buildings that sit on natural ground - never carve under them
 const NO_CUT_IDS = new Set(['936839961', '936840733']);   // boathouse, annex
 function applyExcavation() {
   if (!terrainGeo) return;
-  const m = terrainMeta;
+  const G = terrainGrid, nx = G.nx;
   const pos = terrainGeo.attributes.position;
   const arr = pos.array;
-  const col = terrainGeo.attributes.color.array;
-  for (let k = 0; k < originalHeights.length; k++) {
-    arr[k * 3 + 1] = originalHeights[k];
-    col[k * 3] = col[k * 3 + 1] = col[k * 3 + 2] = 1;
+  const gwAttr = terrainGeo.attributes.aGw;
+  const gw = gwAttr.array;
+  const prev = carveBox;
+  if (prev) {                           // back to the original terrain
+    for (let i = prev[0]; i <= prev[1]; i++) {
+      for (let k = i * nx + prev[2]; k <= i * nx + prev[3]; k++) {
+        arr[k * 3 + 1] = originalHeights[k];
+        gw[k * 2] = gw[k * 2 + 1] = 0;
+        carveSrc[k] = 0;
+      }
+    }
   }
+  let box = null;
   if (excavateOn) {
-    const x0 = m.e0 - m.originE;
-    const z0 = m.originN - m.n0;
     // terraform pads first (they raise AND lower), buildings cut afterwards
     const ordered = [...buildingsGroup.children].sort((a, b) =>
       (a.userData.rec.type === 'pad' ? 0 : 1) - (b.userData.rec.type === 'pad' ? 0 : 1));
@@ -630,61 +779,88 @@ function applyExcavation() {
       const isPad = rec.type === 'pad';
       const R = isPad ? PAD_FALLOFF : (rec.type === 'slab' ? SLAB_FALLOFF : EXC_FALLOFF);
       if (!group.visible) continue;     // hidden variant (old/new build toggle)
+      if (group.userData.ghost) continue;   // the cabin to come sits on its slab
       if (rec.open) continue;           // outdoor roofs keep the natural ground
       if (rec.noCut) continue;          // e.g. stepped cabins: their slabs cut
       if (NO_CUT_IDS.has(String(rec.id))) continue;   // sits on natural ground
+      const real = isPad || String(rec.id).startsWith('newbuild:');
       const ov = rec.flat ? 0 : rec.overhang;
-      const hw = Math.max((rec.w * group.scale.x) / 2 - ov, 0.2) + m.res / 2;
-      const hd = Math.max((rec.d * group.scale.z) / 2 - ov, 0.2) + m.res / 2;
-      const base = group.position.y;
-      const cos = Math.cos(group.rotation.y), sin = Math.sin(group.rotation.y);
       const cx = group.position.x, cz = group.position.z;
+      // concrete is blasted out to the working space beyond its edges, as
+      // the groundwork quantities assume (js/groundwork.js); half a grid
+      // cell more so the edge vertices are inside
+      const ws = rec.type === 'slab' ? ASSUMPTIONS.workingSpace : 0;
+      const half = Math.max(spacingAt(G.xs, cx), spacingAt(G.zs, cz)) / 2;
+      const sw = Math.max((rec.w * group.scale.x) / 2 - ov, 0.2);
+      const sd = Math.max((rec.d * group.scale.z) / 2 - ov, 0.2);
+      const base = group.position.y;
+      const top = base + rec.ridge * group.scale.y;
+      const cos = Math.cos(group.rotation.y), sin = Math.sin(group.rotation.y);
       const ce = rec.cutExt;            // extra cut extent per local side [w+, w-, d+, d-]
-      const me = Math.max(0, ...ce);
-      const r = Math.hypot(hw + me + R, hd + me + R);
-      const jmin = Math.max(0, Math.floor((cx - r - x0) / m.res));
-      const jmax = Math.min(m.cols - 1, Math.ceil((cx + r - x0) / m.res));
-      const imin = Math.max(0, Math.floor((cz - r - z0) / m.res));
-      const imax = Math.min(m.rows - 1, Math.ceil((cz + r - z0) / m.res));
-      for (let i = imin; i <= imax; i++) {
-        const dz = z0 + i * m.res - cz;
-        for (let j = jmin; j <= jmax; j++) {
-          const dx = x0 + j * m.res - cx;
+      const fl = Array.isArray(rec.flush) ? rec.flush : [0, 0, 0, 0];
+      const flush = fl.some(Boolean);
+      // per side: where the full-depth cut ends, and the falloff beyond it
+      const ext = [0, 1, 2, 3].map(k => Math.max(0.1, fl[k] ? (k < 2 ? sw : sd) - FLUSH_IN
+                                                     : (k < 2 ? sw : sd) + ws + half + ce[k]));
+      const fall = fl.map(f => (f ? FLUSH_IN : R));
+      const [up, um, vp, vm] = ext;
+      const r = Math.hypot(Math.max(up, um) + R, Math.max(vp, vm) + R);
+      const j0 = cellOf(G.xs, cx - r), j1 = Math.min(nx - 1, cellOf(G.xs, cx + r) + 1);
+      const i0 = cellOf(G.zs, cz - r), i1 = Math.min(G.nz - 1, cellOf(G.zs, cz + r) + 1);
+      box = box ? [Math.min(box[0], i0), Math.max(box[1], i1), Math.min(box[2], j0), Math.max(box[3], j1)]
+                : [i0, i1, j0, j1];
+      for (let i = i0; i <= i1; i++) {
+        const dz = G.zs[i] - cz;
+        for (let j = j0; j <= j1; j++) {
+          const dx = G.xs[j] - cx;
           const u = dx * cos - dz * sin;
           const v = dx * sin + dz * cos;
-          const up = Math.max(hw + ce[0], 0.1), um = Math.max(hw + ce[1], 0.1);
-          const vp = Math.max(hd + ce[2], 0.1), vm = Math.max(hd + ce[3], 0.1);
-          const du = Math.max(u - up, -um - u, 0);
-          const dv = Math.max(v - vp, -vm - v, 0);
-          const dist = Math.hypot(du, dv);
-          if (dist > R) continue;
-          const kk = i * m.cols + j;
-          const t = dist / R;
+          const du = u > up ? (u - up) / fall[0] : u < -um ? (-um - u) / fall[1] : 0;
+          const dv = v > vp ? (v - vp) / fall[2] : v < -vm ? (-vm - v) / fall[3] : 0;
+          const t = Math.hypot(du, dv);
+          if (t > 1) continue;
+          const kk = i * nx + j;
           const s = t * t * (3 - 2 * t);                 // smoothstep
-          const target = base + (originalHeights[kk] - base) * s;
-          if (isPad) arr[kk * 3 + 1] = target;           // cut and fill
-          else if (arr[kk * 3 + 1] > target) arr[kk * 3 + 1] = target;
+          let target = base + (originalHeights[kk] - base) * s;
+          // under the concrete next to a flush side, never above its top
+          if (flush && Math.abs(u) < sw && Math.abs(v) < sd) target = Math.min(target, top);
+          if (isPad) {                                    // cut and fill
+            arr[kk * 3 + 1] = target;
+            carveSrc[kk] = 1;
+          } else if (arr[kk * 3 + 1] > target) {
+            arr[kk * 3 + 1] = target;
+            carveSrc[kk] = real ? 1 : 2;
+          }
         }
       }
     }
-    for (let k = 0; k < originalHeights.length; k++) {
-      const cut = originalHeights[k] - arr[k * 3 + 1];
-      if (cut > 0.03) {
-        const f = Math.min(cut / 1.5, 1) * 0.35;         // deeper cut = stronger tint
-        col[k * 3] = 1 - 0.6 * f;
-        col[k * 3 + 1] = 1 - 0.7 * f;
-        col[k * 3 + 2] = 1 - 0.8 * f;
-      } else if (cut < -0.03) {                          // fill: warm earthy tint
-        const f = Math.min(-cut / 1.5, 1) * 0.3;
-        col[k * 3] = 1 - 0.15 * f;
-        col[k * 3 + 1] = 1 - 0.25 * f;
-        col[k * 3 + 2] = 1 - 0.5 * f;
+    if (box) {                          // rock out / fill in, for the shader
+      for (let i = box[0]; i <= box[1]; i++) {
+        for (let k = i * nx + box[2]; k <= i * nx + box[3]; k++) {
+          if (carveSrc[k] !== 1) continue;
+          const d = originalHeights[k] - arr[k * 3 + 1];
+          if (d > 0) gw[k * 2] = d; else gw[k * 2 + 1] = -d;
+        }
       }
     }
   }
-  pos.needsUpdate = true;
-  terrainGeo.attributes.color.needsUpdate = true;
-  terrainGeo.computeVertexNormals();
+  carveBox = box;
+  // normals and GPU upload only for the rows the old and new carve touched
+  const dirty = prev && box ? [Math.min(prev[0], box[0]), Math.max(prev[1], box[1]),
+                               Math.min(prev[2], box[2]), Math.max(prev[3], box[3])] : (prev ?? box);
+  if (dirty) {
+    const i0 = Math.max(0, dirty[0] - 1), i1 = Math.min(G.nz - 1, dirty[1] + 1);
+    gridNormals(G, arr, terrainGeo.attributes.normal.array, i0, i1, dirty[2] - 1, dirty[3] + 1);
+    for (const [attr, size] of [[pos, 3], [terrainGeo.attributes.normal, 3], [gwAttr, 2]]) {
+      attr.addUpdateRange(i0 * nx * size, (i1 - i0 + 1) * nx * size);
+      attr.needsUpdate = true;
+    }
+    const index = terrainGeo.index;           // re-split the squares to the new heights
+    gridIndices(G, arr, index.array, i0, i1 - 1, dirty[2] - 1, dirty[3]);
+    index.addUpdateRange(i0 * (nx - 1) * 6, (i1 - i0) * (nx - 1) * 6);
+    index.needsUpdate = true;
+  }
+  updateGroundPanel();
 }
 
 // -------------------------------------------------- dimension labels
@@ -1116,17 +1292,8 @@ function showMeasure(hover) {
 // current (excavated) terrain height in scene coordinates, bilinear over the
 // mesh's own vertices - so it follows the carved ground, not the raw DTM
 function surfaceY(x, z) {
-  const m = terrainMeta;
   if (!terrainGeo) return null;
-  const fx = (x + m.originE - m.e0) / m.res;
-  const fz = (m.n0 - (m.originN - z)) / m.res;
-  if (fx < 0 || fz < 0 || fx > m.cols - 1.001 || fz > m.rows - 1.001) return null;
-  const j = Math.floor(fx), i = Math.floor(fz);
-  const dx = fx - j, dz = fz - i;
-  const a = terrainGeo.attributes.position.array, w = m.cols;
-  const y = k => a[k * 3 + 1];
-  return (y(i * w + j) * (1 - dx) + y(i * w + j + 1) * dx) * (1 - dz)
-       + (y((i + 1) * w + j) * (1 - dx) + y((i + 1) * w + j + 1) * dx) * dz;
+  return gridHeight(terrainGrid, terrainGeo.attributes.position.array, x, z);
 }
 
 // where the cursor ray meets the ground. Marching the heightmap costs a few
@@ -1169,7 +1336,7 @@ function pickPoint(px) {
     if (h.object.userData.isHandle) continue;
     let o = h.object;
     while (o && !o.userData.isBuilding) o = o.parent;
-    if (!o || !o.visible) continue;                        // hidden variant
+    if (!o || !o.visible || o.userData.ghost) continue;    // hidden variant / ghost
     fallback = { point: h.point.clone(), kind: 'surface', id: o.userData.rec.id, dist: h.distance };
     break;
   }
@@ -1213,7 +1380,7 @@ renderer.domElement.addEventListener('pointerup', e => {
     if (h.object.userData.isHandle) return;   // clicked the roof gizmo
     let o = h.object;
     while (o && !o.userData.isBuilding) o = o.parent;
-    if (o && o.visible) { group = o; break; }
+    if (o && o.visible && !o.userData.ghost) { group = o; break; }
   }
   select(group);
 });
@@ -1226,16 +1393,44 @@ renderer.domElement.addEventListener('dblclick', e => {
     -(e.clientY / window.innerHeight) * 2 + 1,
   );
   raycaster.setFromCamera(ndc, camera);
-  const targets = terrainMesh ? [terrainMesh, ...buildingsGroup.children] : buildingsGroup.children;
-  for (const h of raycaster.intersectObjects(targets, true)) {
+  let best = terrainRayPoint(raycaster.ray);
+  for (const h of raycaster.intersectObjects(buildingsGroup.children, true)) {
     if (h.object.userData.isHandle) continue;
     let o = h.object;
     while (o && !o.userData.isBuilding) o = o.parent;
-    if (o && !o.visible) continue;              // hidden old/new-build variant
-    controls.target.copy(h.point);
+    if (!o || !o.visible || o.userData.ghost) continue;   // hidden variant / ghost
+    if (!best || h.distance < raycaster.ray.origin.distanceTo(best)) best = h.point;
     break;
   }
+  if (best) controls.target.copy(best);
 });
+
+// ---------------------------------------------------- cursor height readout
+// the NN2000 height under the pointer, and for blasted ground how deep the
+// cut is; ground only - buildings are measured with the measure tool
+const cursorEl = document.getElementById('cursor');
+let cursorPx = null;
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!cursorPx) requestAnimationFrame(updateCursor);
+  cursorPx = new THREE.Vector2(e.clientX, e.clientY);
+});
+renderer.domElement.addEventListener('pointerleave', () => { cursorEl.textContent = ''; });
+function updateCursor() {
+  const px = cursorPx;
+  cursorPx = null;
+  if (!px || !terrainGeo || walker.on || gizmoDragging()) return;
+  raycaster.setFromCamera(new THREE.Vector2((px.x / window.innerWidth) * 2 - 1,
+                                            -(px.y / window.innerHeight) * 2 + 1), camera);
+  const p = terrainRayPoint(raycaster.ray);
+  if (!p) { cursorEl.textContent = ''; return; }
+  const m = terrainMeta;
+  const e = p.x + m.originE, n = m.originN - p.z;
+  const cut = heightAt(e, n) - p.y;
+  cursorEl.textContent = `ground ${lvl(p.y)} NN2000` +
+    (cut > 0.05 ? ` · ${cut.toFixed(2)} m below today's terrain` : cut < -0.05 ? ` · ${(-cut).toFixed(2)} m fill` : '') +
+    ` · E ${e.toFixed(1)} N ${n.toFixed(1)}`;
+}
+function gizmoDragging() { return tc.dragging || tcRoof.dragging; }
 
 // ------------------------------------------------------------- walk mode
 // first-person view 1.7 m above the feet of a 1.8 m character; the figure
@@ -1259,18 +1454,10 @@ const person = new THREE.Group();
   scene.add(person);
 }
 
-function terrainYAt(x, z) {
-  const m = terrainMeta;
-  if (!m) return 0;
-  const arr = terrainGeo.attributes.position.array;
-  const e = x + m.originE, n = m.originN - z;
-  const fx = Math.min(Math.max((e - m.e0) / m.res, 0), m.cols - 1.001);
-  const fz = Math.min(Math.max((m.n0 - n) / m.res, 0), m.rows - 1.001);
-  const j = Math.floor(fx), i = Math.floor(fz);
-  const dx = fx - j, dz = fz - i;
-  const h = (a, b) => arr[(a * m.cols + b) * 3 + 1];
-  return (h(i, j) * (1 - dx) + h(i, j + 1) * dx) * (1 - dz)
-       + (h(i + 1, j) * (1 - dx) + h(i + 1, j + 1) * dx) * dz;
+function terrainYAt(x, z) {          // like surfaceY, clamped to the grid edge
+  if (!terrainGeo) return 0;
+  const { xs, zs, nx, nz } = terrainGrid;
+  return surfaceY(THREE.MathUtils.clamp(x, xs[0], xs[nx - 1]), THREE.MathUtils.clamp(z, zs[0], zs[nz - 1]));
 }
 
 // walkable floor: terrain, plus tops of flat boxes (decks, slabs) that are
@@ -1279,7 +1466,7 @@ function floorAt(x, z, prevFoot) {
   let f = terrainYAt(x, z);
   for (const g of buildingsGroup.children) {
     const rec = g.userData.rec;
-    if (!g.visible || !rec.flat) continue;
+    if (!g.visible || !rec.flat || g.userData.ghost) continue;
     const cos = Math.cos(g.rotation.y), sin = Math.sin(g.rotation.y);
     const dx = x - g.position.x, dz = z - g.position.z;
     const u = dx * cos - dz * sin, v = dx * sin + dz * cos;
@@ -1357,14 +1544,15 @@ function markDirty() {
   document.getElementById('save').textContent = 'save*';
 }
 
+// every record field is carried through (textures, facade crops, anything a
+// generator adds later); only the placement and the edited dimensions are
+// taken from the live scene
 function serialize() {
   const m = terrainMeta;
   return buildingsGroup.children.map(group => {
     const rec = group.userData.rec;
     return {
-      id: rec.id,
-      type: rec.type,
-      onParcel: rec.onParcel,
+      ...rec,
       cE: +(group.position.x + m.originE).toFixed(2),
       cN: +(m.originN - group.position.z).toFixed(2),
       w: +rec.w.toFixed(2),
@@ -1372,22 +1560,10 @@ function serialize() {
       angleDeg: +THREE.MathUtils.radToDeg(group.rotation.y).toFixed(1),
       base: +group.position.y.toFixed(2),
       height: +rec.ridge.toFixed(2),
-      flat: rec.flat,
       eave: +rec.eave.toFixed(2),
       ridge: +rec.ridge.toFixed(2),
-      ridgeAxis: rec.ridgeAxis,
       pitchDeg: +pitchDeg(rec).toFixed(1),
       overhang: +rec.overhang.toFixed(2),
-      open: rec.open,
-      backWall: rec.backWall,
-      mono: rec.mono,
-      eave2: rec.eave2 ?? null,
-      ridgeOff: rec.ridgeOff ?? 0,
-      noCut: rec.noCut,
-      variant: rec.variant ?? null,
-      variantLabel: rec.variantLabel ?? null,
-      cutExt: rec.cutExt,
-      footprint: rec.footprint,
     };
   });
 }
@@ -1508,7 +1684,9 @@ for (let i = 0; i < 4; i++) {
 }
 
 window.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT') return;   // typing in a dimension field
+  // typing in a field, or a focused dropdown (type-to-select would also
+  // switch the design: 'm' -> Mjuken, 'd' -> Drømmehytten)
+  if (e.target.closest?.('input, select, textarea, [contenteditable]')) return;
   if (walker.on) {
     if (e.key === 'Escape') { setWalk(false); return; }
     walker.keys.add(e.code);
@@ -1593,18 +1771,29 @@ document.getElementById('sunhour').addEventListener('input', e => {
   updateSun();
 });
 
-document.getElementById('newb').addEventListener('click', () => {
-  newBuildOn = !newBuildOn;
-  applyNewBuild();
+function setStage(s) {
+  stage = s;
+  applyStage();
   applyExcavation();
   refreshAllLabels();
-});
+}
+for (const b of document.querySelectorAll('#stagebtns button')) {
+  b.addEventListener('click', () => { setStage(b.dataset.stage); b.blur(); });
+}
 document.getElementById('nbsel').addEventListener('change', e => {
   newVariant = e.target.value;
-  newBuildOn = true;
-  applyNewBuild();
-  applyExcavation();
-  refreshAllLabels();
+  e.target.blur();                    // hand the keyboard shortcuts back
+  setStage(stage === 'today' ? 'cabin' : stage);   // picking a design shows it
+});
+
+document.getElementById('contours').addEventListener('click', e => {
+  contoursOn = !contoursOn;
+  e.target.textContent = `contours: ${contoursOn ? 'on' : 'off'}`;
+  if (terrainMat) terrainMat.userData.uniforms.uContours.value = contoursOn ? 1 : 0;
+  const url = new URL(location);
+  if (contoursOn) url.searchParams.set('contours', 'on'); else url.searchParams.delete('contours');
+  history.replaceState(null, '', url);
+  e.target.blur();
 });
 
 document.getElementById('labels').addEventListener('click', e => {
@@ -1648,6 +1837,7 @@ renderer.setAnimationLoop(() => {
   } else {
     controls.update();
   }
+  sky.mesh.position.copy(camera.position);
   renderer.render(scene, camera);
 });
 
@@ -1660,7 +1850,8 @@ try {
   refreshAllLabels();
   updateSelInfo();
   status.textContent =
-    `terrain ${terrainMeta.cols}×${terrainMeta.rows} @ ${terrainMeta.res} m · ` +
+    (terrainMeta.site ? `terrain 0.25 m on site, ${terrainMeta.res}–1 m around · `
+                      : `terrain ${terrainMeta.cols}×${terrainMeta.rows} @ ${terrainMeta.res} m · `) +
     `${nb} buildings (${buildingsSource}, orange = on parcel)`;
   if (q.get('walk') === '1') setWalk(true);
 } catch (err) {

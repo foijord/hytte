@@ -1,12 +1,26 @@
-"""Stitch Norge i bilder WMTS tiles into a georeferenced orthophoto (EPSG:25833)."""
+"""Stitch Norge i bilder WMTS tiles into a georeferenced orthophoto (EPSG:25833).
+
+Usage: NIB_TOKEN=<token> uv run data/fetch_ortho.py
+
+The tile cache wants a short-lived (~1 h) anonymous token: GET
+https://backend-api.klienter-prod-k8s2.norgeibilder.no/token/nib with the
+header "Origin: https://norgeibilder.no" (see data/README.md).
+Writes data/ortho_16cm.jpg and its world file data/ortho_16cm.jgw.
+"""
 import io
 import math
+import os
+import sys
 import time
 import urllib.request
+from pathlib import Path
 
 from PIL import Image
 
-TOKEN = open(r"C:\Users\foeijord\AppData\Local\Temp\nib_token.txt").read().strip()
+DATA = Path(__file__).resolve().parent
+TOKEN = os.environ.get("NIB_TOKEN", "").strip()
+if not TOKEN:
+    sys.exit("set NIB_TOKEN to a Norge i bilder token (see the docstring)")
 BASE = "https://tilecache.norgeibilder.no/arcgis/rest/services/Nibcache_UTM33_EUREF89_v2/MapServer/tile"
 LEVEL = 17
 RES = 0.165283203125
@@ -54,9 +68,9 @@ py1 = round((mosaic_ymax - YMIN) / RES)
 crop = mosaic.crop((px0, py0, px1, py1))
 print(f"cropped: {crop.size}")
 
-out = r"C:\Users\foeijord\Code\hytte\data\ortho_16cm.jpg"
+out = DATA / "ortho_16cm.jpg"
 crop.save(out, quality=92)
 # world file for georeferencing
-with open(r"C:\Users\foeijord\Code\hytte\data\ortho_16cm.jgw", "w") as f:
+with open(DATA / "ortho_16cm.jgw", "w") as f:
     f.write(f"{RES}\n0.0\n0.0\n-{RES}\n{XMIN + RES/2}\n{YMAX - RES/2}\n")
 print("saved", out)

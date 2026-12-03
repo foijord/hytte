@@ -1,0 +1,14 @@
+[project]
+name = "hytte-tools"
+version = "0.1.0"
+description = "Data pipeline for the Kalsneset 27 3D site model (tools/, data/)"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pillow",
+    "pyproj",
+    "tifffile",
+]
+
+[tool.uv]
+package = false

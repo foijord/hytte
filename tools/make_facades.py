@@ -8,9 +8,10 @@ follows from the known envelope width, and each band is cut from the
 building's baseline upward by its true height. Windows and doors then land
 at their real positions without horizontal squeeze.
 
-Sources (session scratchpad): falstad2.jpg, spangereid_ext.jpg.
+Sources live in tools/drawings/: spangereid_ext.jpg is committed; the
+Falstad sheet (falstad2.jpg) is not, so the fac_falstad_* crops in
+web/tex/ can only be regenerated once it is put there.
 """
-import os
 from pathlib import Path
 
 import numpy as np
@@ -19,17 +20,12 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'web' / 'tex'
 OUT.mkdir(parents=True, exist_ok=True)
-# committed elevation sheets (reproducible); fall back to the old scratchpad
-DRAWINGS = ROOT / 'tools' / 'drawings'
-SCRATCH = Path(os.environ.get('LOCALAPPDATA', '')) / 'Temp' / 'claude' / \
-    'C--Users-foeijord-Code-hytte' / 'df508fcc-9c6d-4069-b80b-9d512890f5b8' / 'scratchpad'
+DRAWINGS = ROOT / 'tools' / 'drawings'     # elevation sheets
 
 
 def source(src):
-    for base in (DRAWINGS, SCRATCH):
-        if (base / src).exists():
-            return base / src
-    return None
+    p = DRAWINGS / src
+    return p if p.exists() else None
 
 
 def quadrant(path, qc, qr):
@@ -74,7 +70,8 @@ SHEETS = [
 for src, (qc, qr), env_w, bands in SHEETS:
     path = source(src)
     if path is None:
-        print(f'{src}: source not found, skipping ({[b[0] for b in bands]})')
+        print(f'{src}: not in tools/drawings/, keeping the committed '
+              f'{[b[0] for b in bands]}')
         continue
     q = quadrant(path, qc, qr)
     x0, x1, yb = building_extent(q)

@@ -7,7 +7,6 @@ with meter-space UVs.
 
 Writes web/tex/<name>.png (256x256).
 """
-import os
 from pathlib import Path
 
 import numpy as np
@@ -17,8 +16,6 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'web' / 'tex'
 OUT.mkdir(parents=True, exist_ok=True)
 DRAWINGS = ROOT / 'tools' / 'drawings'      # product photos kept with the repo
-SCRATCH = Path(os.environ.get('LOCALAPPDATA', '')) / 'Temp' / 'claude' / \
-    'C--Users-foeijord-Code-hytte' / 'df508fcc-9c6d-4069-b80b-9d512890f5b8' / 'scratchpad'
 
 SIZE = 256                 # px per 2 m tile
 rng = np.random.default_rng(437109)
@@ -27,8 +24,6 @@ rng = np.random.default_rng(437109)
 def sample(img_name, box, fallback):
     """Median color of a crop box (fractions of width/height)."""
     p = DRAWINGS / img_name
-    if not p.exists():
-        p = SCRATCH / img_name
     if not p.exists():
         return np.array(fallback, dtype=float)
     im = np.asarray(Image.open(p).convert('RGB'), dtype=float)
